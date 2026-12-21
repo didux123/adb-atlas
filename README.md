@@ -181,6 +181,20 @@ Après chaque action exécutée, appelez `run.report(Outcome(ok=...))`. Un éche
 - **« Déjà exécutée dans cette exécution »** : une fois la recette d'un écran entièrement servie (dernière étape envoyée), elle n'est **plus jamais rejouée à l'aveugle dans la même exécution**. Si l'app revient sur cet écran (par exemple la liste après un envoi), Atlas demande à l'IA quoi faire, en lui signalant que la recette de cet écran a déjà été exécutée (l'historique le montre). Cela évite de renvoyer le même message en boucle. Les obstacles globaux (fermer une popup) restent rejouables, sauf s'ils demandent une variable absente de l'exécution : l'IA est alors consultée, sans `need_variable`.
 - La 2e exécution d'un même but (après un `done` ou un `aborted`) doit donc être entièrement `[atlas]`, sans appel IA.
 
+### Écrans génériques et écrans propres à une instance
+
+Certains écrans ont la même structure quel que soit le contact, le profil ou l'objet affiché : une conversation avec Paul et une conversation avec Marie sont **le même écran** pour Atlas (la reconnaissance ignore les textes). Rejouer « taper {message} + Envoyer » sur la conversation qu'une app a rouverte d'elle-même enverrait le message **au mauvais destinataire**.
+
+C'est **l'IA qui décide**, quelle que soit l'app : à chaque réponse, le champ `screen_instance` liste les variables du but auxquelles l'écran est propre (`["{contact}"]` pour une conversation, `["{profile}"]` pour une page de profil, un fil d'e-mails, une fiche produit…), ou `[]` pour un écran **générique** (liste, menu, réglages, popup). Une variable inconnue rend la réponse invalide (l'IA est relancée une fois). La recette mémorise ces modèles (`policies.instance_templates`, visibles sur la page web de l'écran) ; un obstacle global n'en a jamais.
+
+**Protection contre le mauvais destinataire** : avant de rejouer la recette d'un écran propre à une instance, Atlas vérifie que la valeur de chaque variable est **affichée** (textes et descriptions de l'écran, hors champs de saisie et barre d'état). La comparaison ignore la casse, les espaces et la ponctuation ; pour un numéro, `06 12 34 56 78`, `0612345678` et `+33 6 12 34 56 78` sont équivalents (9 derniers chiffres). Si l'instance n'est pas affichée :
+
+- rien n'est rejoué : l'IA est consultée avec l'indice « this screen is specific to {contact}: the shown instance does not match » ;
+- sa réponse est **servie pour ce passage seulement**, sans remplacer la recette apprise (règle : une réponse n'est enregistrée que si l'instance de la recette existante **et** celle de la réponse sont affichées) ;
+- si l'instance change au milieu d'une recette rejouée (autre conversation après la saisie), le rejeu s'arrête et l'IA est consultée.
+
+La même vérification s'applique à l'écran terminal : un but propre à une instance n'est déclaré atteint sans IA que si l'instance est affichée sur l'écran terminal. Une variable `Secret` ne peut jamais être vérifiée : l'écran est traité comme « instance non affichée » (toujours l'IA, jamais de rejeu à l'aveugle). Un `File` est cherché par son nom de fichier. Si l'app affiche le **nom** du contact alors que la variable est son numéro, l'instance n'est pas reconnue : Atlas redemande simplement l'IA à chaque fois (plus lent, jamais dangereux).
+
 ## Fiche appareil et questions au téléphone
 
 Atlas garde dans la base commune une **fiche par téléphone** (clé : le `device_id` de `start_run`) : modèle, fabricant, version d'Android, langue, taille d'écran et **liste des apps lançables** (package, version si connue), avec la date de mise à jour. Elle est visible sur la page web (**Appareils**) et avec `atlas devices`. Elle ne contient aucune donnée personnelle en dehors des noms de packages.
@@ -241,7 +255,7 @@ screens = atlas.find_screens("com.google.android.apps.messaging", "conversation"
 
 En ligne de commande : `atlas navigate --device SERIAL --home --app PACKAGE` ou `--to ID_ECRAN` (les ids se lisent sur la page web).
 
-Règles de sécurité : seules les arêtes **sans effet de bord** sont suivies. La navigation ne rejoue jamais le dernier tap d'un but, la validation d'un formulaire, ni un tap qui entre dans l'écran final d'un but. Elle peut donc répondre `failed` (« no known path ») plutôt que prendre un risque. Elle n'utilise ni saisie, ni fichier, ni variable manquante. Les recettes d'**obstacles globaux** apprises (fermer une popup) peuvent en revanche être rejouées pendant la navigation.
+Règles de sécurité : seules les arêtes **sans effet de bord** sont suivies. La navigation ne rejoue jamais le dernier tap d'un but, la validation d'un formulaire, ni un tap qui entre dans l'écran final d'un but. Elle peut donc répondre `failed` (« no known path ») plutôt que prendre un risque. Elle n'utilise ni saisie, ni fichier, ni variable manquante. Elle n'entre jamais dans un **écran propre à une instance** (écran de recette ou écran terminal d'un but dont la recette a des modèles d'instance, par exemple une conversation) : sans variables, elle ne saurait pas quelle conversation elle ouvre ; un tel écran n'est donc jamais une cible atteignable par le graphe. Les recettes d'**obstacles globaux** apprises (fermer une popup) peuvent en revanche être rejouées pendant la navigation.
 
 Exemple d'enchaînement : exécuter un but (`run`), puis `atlas.navigate(device, atlas.home_screen(pkg))` pour revenir à l'accueil de l'app avant le but suivant.
 
