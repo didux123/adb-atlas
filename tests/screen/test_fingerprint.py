@@ -5,7 +5,7 @@ import imagehash
 from PIL import Image
 
 from adb_atlas.screen.fingerprint import Fingerprint, compute_fingerprint, similarity
-from adb_atlas.screen.parse import parse_dump
+from adb_atlas.screen.parse import UiNode, iter_nodes, parse_dump
 
 FIXTURES = Path(__file__).parent.parent / "fixtures" / "dumps"
 PKG = "com.google.android.apps.messaging"
@@ -93,3 +93,33 @@ def test_similarity():
     assert similarity(frozenset(), frozenset()) == 0.0
     assert similarity(frozenset("ab"), frozenset("ab")) == 1.0
     assert similarity(frozenset("ab"), frozenset("bc")) == 1 / 3
+
+
+def _key(root):
+    return compute_fingerprint(root, PKG, ".Main", (1080, 2400)).key
+
+
+def test_decorative_row_variants_do_not_matter():
+    root = parse_dump(load("messages_list_30.xml"))
+    rows = [n for n in iter_nodes(root) if n.resource_id.endswith(":id/conversation_row")]
+    for row in rows[:2]:
+        row.children.append(
+            UiNode(
+                index=-2,
+                class_name="android.widget.ImageView",
+                resource_id=PKG + ":id/unread_badge",
+                parent=row,
+            )
+        )
+    rows[5].children.append(
+        UiNode(index=-2, class_name="android.widget.TextView", text="3", parent=rows[5])
+    )
+    assert _key(root) == fp("messages_list_3.xml").key
+
+
+def test_cell_matters_outside_lists():
+    root = parse_dump(load("messages_list_3.xml"))
+    base = _key(root)
+    fab = next(n for n in iter_nodes(root) if n.resource_id.endswith(":id/start_chat_fab"))
+    fab.bounds = (30, 2050, 290, 2250)
+    assert _key(root) != base
