@@ -40,3 +40,4 @@ atlas = "adb_atlas.cli:app"
 [tool.pytest.ini_options]
 markers = ["postgres: tests requiring a PostgreSQL database"]
 testpaths = ["tests"]
+pythonpath = ["tests"]

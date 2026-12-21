@@ -1,0 +1,302 @@
+from pathlib import Path
+
+import pytest
+from typer.testing import CliRunner
+
+from adb_atlas import Atlas, AtlasConfig, File, Outcome, Secret
+from adb_atlas import cli as cli_mod
+from adb_atlas.ai.schema import AiAction, NavigatorResponse
+from adb_atlas.cli import app, parse_vars
+from adb_atlas.screen.parse import iter_nodes, parse_dump
+from adb_atlas.testing import FakeNavigator
+
+FIXTURES = Path(__file__).parent / "fixtures" / "dumps"
+runner = CliRunner()
+
+
+def dump(name: str) -> str:
+    return (FIXTURES / name).read_text(encoding="utf-8")
+
+
+def idx(name: str, rid: str) -> int:
+    for n in iter_nodes(parse_dump(dump(name))):
+        if n.resource_id.endswith(rid):
+            return n.index
+    raise LookupError(rid)
+
+
+# ---- variable parsing ------------------------------------------------------------
+
+
+def test_parse_vars(tmp_path):
+    photo = tmp_path / "x.jpg"
+    photo.write_bytes(b"jpg")
+    v = parse_vars([f"photo=@{photo}", "msg=a=b"], ["code=1"])
+    assert v["photo"] == File(path=str(photo))
+    assert v["msg"] == "a=b"
+    assert isinstance(v["code"], Secret) and v["code"].reveal() == "1"
+    assert "1" not in repr(v["code"])
+
+
+def test_missing_file_is_an_error(tmp_path):
+    with pytest.raises(Exception, match="not found"):
+        parse_vars([f"photo=@{tmp_path}/missing.jpg"], [])
+
+
+def test_malformed_var():
+    with pytest.raises(Exception, match="k=v"):
+        parse_vars(["novalue"], [])
+
+
+# ---- commands --------------------------------------------------------------------
+
+
+class StubRun:
+    def __init__(self, actions):
+        self.actions = list(actions)
+        self.finished = None
+        self.reports = []
+
+    def next_step(self, obs):
+        a = self.actions.pop(0)
+        if isinstance(a, BaseException):
+            raise a
+        return a
+
+    def report(self, outcome):
+        self.reports.append(outcome)
+
+    def finish(self, status):
+        self.finished = status
+
+
+class StubAtlas:
+    def __init__(self, run):
+        self.run = run
+        self.started = None
+
+    def start_run(self, device_id, goal, variables):
+        self.started = (device_id, goal, dict(variables))
+        return self.run
+
+
+class StubDriver:
+    def __init__(self):
+        self.executed = []
+
+    def observe(self):
+        return object()
+
+    def execute(self, action):
+        self.executed.append(action.type)
+        return Outcome(ok=True)
+
+
+def act(t, **kw):
+    from adb_atlas.contract import Action
+
+    return Action(type=t, source=kw.pop("source", "atlas"), **kw)
+
+
+@pytest.fixture
+def stubs(monkeypatch):
+    def install(actions):
+        run = StubRun(actions)
+        atlas = StubAtlas(run)
+        driver = StubDriver()
+        monkeypatch.setattr(cli_mod, "make_atlas", lambda: atlas)
+        monkeypatch.setattr(cli_mod, "make_driver", lambda serial: driver)
+        monkeypatch.setattr(cli_mod, "_sleep", lambda s: None)
+        return atlas, run, driver
+
+    return install
+
+
+def invoke(*args):
+    return runner.invoke(app, ["run", "--device", "S", "--goal", "G {m}", *args])
+
+
+def test_run_passes_vars_and_launches_app(stubs, tmp_path):
+    photo = tmp_path / "p.jpg"
+    photo.write_bytes(b"x")
+    atlas, run, driver = stubs([act("tap"), act("done")])
+    r = invoke(
+        "--var",
+        "m=hi",
+        "--var",
+        f"p=@{photo}",
+        "--secret",
+        "c=s3cr3t",
+        "--app",
+        "com.x",
+    )
+    assert r.exit_code == 0, r.output
+    dev, goal, variables = atlas.started
+    assert (dev, goal) == ("S", "G {m}")
+    assert variables["m"] == "hi" and variables["p"] == File(path=str(photo))
+    assert isinstance(variables["c"], Secret)
+    assert driver.executed == ["launch_app", "tap"]
+    assert run.finished == "done" and len(run.reports) == 1
+    assert "[atlas] tap" in r.output and "s3cr3t" not in r.output
+
+
+def test_need_variable_aborts(stubs):
+    from adb_atlas.contract import MissingVariable
+
+    _, run, driver = stubs(
+        [act("need_variable", missing=MissingVariable(name="lieu", description="où ?"))]
+    )
+    r = invoke()
+    assert r.exit_code == 2
+    assert "lieu" in r.output and run.finished == "aborted"
+    assert driver.executed == []
+
+
+def test_failed_exit_code(stubs):
+    _, run, _ = stubs([act("failed", reason="impossible")])
+    r = invoke()
+    assert r.exit_code == 1 and run.finished == "failed" and "impossible" in r.output
+
+
+def test_wait_sleeps_then_observes_again(stubs):
+    _, _run, driver = stubs([act("wait"), act("done")])
+    assert invoke().exit_code == 0
+    assert driver.executed == ["wait"]
+
+
+def test_ctrl_c_aborts_cleanly(stubs):
+    _, run, _ = stubs([KeyboardInterrupt()])
+    r = invoke()
+    assert run.finished == "aborted" and r.exit_code == 130
+
+
+def test_bad_var_exits_2(stubs):
+    stubs([])
+    assert invoke("--var", "oops").exit_code == 2
+
+
+def test_web_is_a_stub():
+    r = runner.invoke(app, ["web"])
+    assert r.exit_code == 1 and "not yet implemented (Task 10)" in r.output
+
+
+def test_db_upgrade(monkeypatch):
+    seen = []
+    monkeypatch.setattr(cli_mod, "upgrade", seen.append)
+    monkeypatch.setenv("ATLAS_DB_URL", "sqlite:///x.db")
+    assert runner.invoke(app, ["db", "upgrade"]).exit_code == 0
+    assert seen == ["sqlite:///x.db"]
+    monkeypatch.delenv("ATLAS_DB_URL")
+    assert runner.invoke(app, ["db", "upgrade"]).exit_code != 0
+
+
+def test_record_fixture(monkeypatch, tmp_path):
+    class D:
+        def observe(self):
+            from adb_atlas.contract import Observation
+
+            return Observation(
+                ui_dump="<hierarchy/>",
+                screenshot=b"PNG",
+                package="p",
+                screen_size=(1, 1),
+            )
+
+    monkeypatch.setattr(cli_mod, "make_driver", lambda serial: D())
+    args = ["record-fixture", "--device", "S", "--name", "home", "--out", str(tmp_path)]
+    assert runner.invoke(app, args).exit_code == 0
+    assert (tmp_path / "dumps" / "home.xml").read_text() == "<hierarchy/>"
+    assert (tmp_path / "screens" / "home.png").read_bytes() == b"PNG"
+    r = runner.invoke(app, args)  # refuses to overwrite
+    assert r.exit_code != 0 and "exists" in r.output
+    assert runner.invoke(app, [*args, "--force"]).exit_code == 0
+    bad = runner.invoke(
+        app,
+        ["record-fixture", "--device", "S", "--name", "../x", "--out", str(tmp_path)],
+    )
+    assert bad.exit_code != 0
+
+
+# ---- full loop on SQLite with a fake device -------------------------------------
+
+
+def test_full_run_ends_in_done(monkeypatch, store):
+    from fake_device import FakeDevice
+
+    from adb_atlas.drivers.adb import AdbDriver
+
+    edit = idx("conversation_empty.xml", "compose_message_text")
+    send = idx("conversation_empty.xml", "send_message_button_icon")
+    nav = FakeNavigator(
+        [
+            NavigatorResponse(
+                screen_name="Conversation",
+                screen_description="d",
+                is_obstacle=False,
+                actions=[
+                    AiAction(
+                        type="type_text",
+                        element_index=edit,
+                        text_template="{message}",
+                        field_role="corps",
+                    ),
+                    AiAction(type="tap", element_index=send),
+                ],
+                goal_reached=False,
+            ),
+            NavigatorResponse(
+                screen_name="Conversation",
+                screen_description="d",
+                is_obstacle=False,
+                actions=[],
+                goal_reached=True,
+            ),
+        ]
+    )
+    atlas = Atlas(AtlasConfig(db_url=store.db_url), navigator=nav, store=store)
+
+    class Phone(FakeDevice):
+        stage = 0
+
+        def dump_hierarchy(self):
+            return dump(
+                "conversation_filled.xml"
+                if self.stage == 1
+                else "conversation_empty.xml"
+            )
+
+        def app_current(self):
+            return {"package": "com.google.android.apps.messaging", "activity": ".Conv"}
+
+        def send_keys(self, text, clear=False):
+            super().send_keys(text, clear)
+            self.stage = 1
+
+        def click(self, x, y):
+            super().click(x, y)
+            if self.stage == 1:
+                self.stage = 2
+
+    phone = Phone()
+    monkeypatch.setattr(cli_mod, "make_atlas", lambda: atlas)
+    monkeypatch.setattr(
+        cli_mod,
+        "make_driver",
+        lambda serial: AdbDriver(serial, device=phone, sleep=lambda s: None),
+    )
+    monkeypatch.setattr(cli_mod, "_sleep", lambda s: None)
+    r = runner.invoke(
+        app,
+        [
+            "run",
+            "--device",
+            "S",
+            "--goal",
+            "Envoyer {message}",
+            "--var",
+            "message=Salut à toi",
+        ],
+    )
+    assert r.exit_code == 0, r.output
+    assert ("send_keys", "Salut à toi") in phone.calls
+    assert "done" in r.output

@@ -1,0 +1,177 @@
+import pytest
+from fake_device import SIZE, FakeDevice, read_fixture
+
+from adb_atlas.contract import Action, Selector, Target
+from adb_atlas.drivers.adb import AdbDriver
+
+
+@pytest.fixture
+def fake_device():
+    return FakeDevice()
+
+
+def driver(dev, **kw):
+    return AdbDriver(
+        "s", device=dev, sleep=lambda s: dev.calls.append(("sleep", s)), **kw
+    )
+
+
+T_EDIT = Target(bounds=(100, 200, 300, 400))
+
+
+def test_type_text_uses_ime_for_unicode(fake_device):
+    out = driver(fake_device).execute(
+        Action(type="type_text", text="à bientôt é", target=T_EDIT, source="atlas")
+    )
+    assert out.ok
+    assert ("click", 200, 300) in fake_device.calls  # focus first
+    assert ("send_keys", "à bientôt é") in fake_device.calls
+    assert not any(
+        c[0] == "shell" and "input text" in str(c) for c in fake_device.calls
+    )
+
+
+def test_tap_uses_bounds_centre(fake_device):
+    driver(fake_device).execute(Action(type="tap", target=T_EDIT, source="atlas"))
+    assert ("click", 200, 300) in fake_device.calls
+    assert ("dump_hierarchy",) not in fake_device.calls
+
+
+def test_tap_falls_back_to_selector_then_rel_point(fake_device):
+    sel = Selector(
+        resource_id="com.google.android.apps.messaging:id/send_message_button_icon"
+    )
+    fake_device.dumps = [read_fixture("conversation_empty.xml")]
+    driver(fake_device).execute(
+        Action(type="tap", target=Target(selector=sel), source="atlas")
+    )
+    clicks = [c for c in fake_device.calls if c[0] == "click"]
+    assert len(clicks) == 1 and clicks[0][1] > 0
+    fake_device.calls.clear()
+    driver(fake_device).execute(
+        Action(
+            type="tap",
+            target=Target(
+                selector=Selector(resource_id="nope:id/x"), rel_point=(0.5, 0.25)
+            ),
+            source="atlas",
+        )
+    )
+    assert ("click", 540, 600) in fake_device.calls
+
+
+def test_tap_without_any_location_fails(fake_device):
+    out = driver(fake_device).execute(Action(type="tap", source="atlas"))
+    assert not out.ok and out.error
+
+
+def test_long_press(fake_device):
+    driver(fake_device).execute(
+        Action(type="long_press", target=T_EDIT, source="atlas")
+    )
+    assert ("long_click", 200, 300) in fake_device.calls
+
+
+@pytest.mark.parametrize(
+    "direction,expected",
+    [
+        ("up", ("swipe", 540, 1680, 540, 720)),
+        ("down", ("swipe", 540, 720, 540, 1680)),
+        ("left", ("swipe", 864, 1200, 216, 1200)),
+        ("right", ("swipe", 216, 1200, 864, 1200)),
+    ],
+)
+def test_swipe_directions(fake_device, direction, expected):
+    driver(fake_device).execute(
+        Action(type="swipe", direction=direction, source="atlas")
+    )
+    assert expected in fake_device.calls
+
+
+def test_simple_actions(fake_device):
+    d = driver(fake_device)
+    d.execute(Action(type="back", source="atlas"))
+    d.execute(Action(type="home", source="atlas"))
+    d.execute(Action(type="launch_app", package="com.x", source="atlas"))
+    d.execute(Action(type="wait", source="atlas"))
+    assert ("press", "back") in fake_device.calls
+    assert ("press", "home") in fake_device.calls
+    assert ("app_start", "com.x") in fake_device.calls
+    assert ("sleep", 1.0) in fake_device.calls
+
+
+def test_push_file_pushes_and_scans(fake_device):
+    out = driver(fake_device).execute(
+        Action(
+            type="push_file", file_var="photo", file_path="/tmp/a/x.jpg", source="atlas"
+        )
+    )
+    assert out.ok
+    assert fake_device.calls[0] == (
+        "push",
+        "/tmp/a/x.jpg",
+        "/sdcard/Pictures/AdbAtlas/x.jpg",
+    )
+    scan = fake_device.calls[1]
+    assert scan[0] == "shell" and "MEDIA_SCANNER_SCAN_FILE" in str(scan)
+    assert "file:///sdcard/Pictures/AdbAtlas/x.jpg" in str(scan)
+
+
+@pytest.mark.parametrize("t", ["need_variable", "done", "failed"])
+def test_non_executable_actions(fake_device, t):
+    out = driver(fake_device).execute(Action(type=t, source="atlas"))
+    assert not out.ok and out.error
+
+
+def test_exception_becomes_failed_outcome(fake_device):
+    fake_device.fail_on = "click"
+    out = driver(fake_device).execute(Action(type="tap", target=T_EDIT, source="atlas"))
+    assert not out.ok and "click exploded" in out.error
+
+
+def test_observe_waits_until_stable():
+    a = read_fixture("conversation_empty.xml")
+    dev = FakeDevice(dumps=[read_fixture("loading.xml"), a, a])
+    obs = driver(dev).observe()
+    assert obs.ui_dump == a
+    assert sum(c == ("dump_hierarchy",) for c in dev.calls) == 3
+
+
+def test_observe_invalid_dump_is_not_stable_and_noise_tolerated():
+    a = read_fixture("conversation_empty.xml")
+    noisy = "java.lang.Exception: stack\n" + a
+    dev = FakeDevice(dumps=["", noisy, noisy])
+    obs = driver(dev).observe()
+    assert obs.ui_dump == noisy
+
+
+def test_observe_timeout_returns_last_dump():
+    xs = [
+        read_fixture("conversation_empty.xml"),
+        read_fixture("conversation_filled.xml"),
+    ]
+    dev = FakeDevice(dumps=xs * 50)
+    ticks = iter(range(1000))
+    d = AdbDriver(
+        "s", device=dev, sleep=lambda s: None, clock=lambda: next(ticks) * 1.0
+    )
+    obs = d.observe(settle_timeout=3)
+    assert obs.ui_dump in xs
+
+
+def test_observe_fills_fields():
+    dev = FakeDevice(
+        shell_out={
+            "persist.sys.locale": "fr-FR\n",
+            "dumpsys package": "    versionCode=1\n    versionName=9.8.7\n",
+        }
+    )
+    obs = driver(dev).observe()
+    assert obs.package == "com.example.app" and obs.activity == ".Main"
+    assert obs.screen_size == SIZE and obs.locale == "fr-FR"
+    assert obs.app_version == "9.8.7" and obs.screenshot
+
+
+def test_observe_locale_fallback():
+    dev = FakeDevice(shell_out={"ro.product.locale": "en-US"})
+    assert driver(dev).observe().locale == "en-US"
