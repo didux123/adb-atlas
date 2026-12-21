@@ -27,11 +27,13 @@ class LiteLLMNavigator:
         vision: bool = True,
         max_retries: int = 1,
         temperature: float = 0.0,
+        json_mode: bool = True,
     ) -> None:
         self.model = model
         self.vision = vision
         self.max_retries = max_retries
         self.temperature = temperature
+        self.json_mode = json_mode
 
     def decide(self, req: NavigatorRequest) -> NavigatorResponse:
         messages = build_messages(req, self.vision)
@@ -39,14 +41,16 @@ class LiteLLMNavigator:
             v.name: v.value for v in req.variables if v.kind == "text" and v.value
         }
         error = ""
+        plain = not self.json_mode  # True once response_format/temperature are dropped
         for _ in range(self.max_retries + 1):
             try:
-                resp = litellm.completion(
-                    model=self.model,
-                    messages=messages,
-                    response_format={"type": "json_object"},
-                    temperature=self.temperature,
-                )
+                try:
+                    resp = self._call(messages, plain)
+                except (litellm.UnsupportedParamsError, litellm.BadRequestError):
+                    if plain:
+                        raise
+                    plain = True  # free retry, not counted in max_retries
+                    resp = self._call(messages, plain)
                 content = resp.choices[0].message.content or ""
             except Exception as exc:
                 raise NavigatorError(f"LLM call failed: {exc}") from exc
@@ -56,7 +60,7 @@ class LiteLLMNavigator:
             error = checked
             messages = [
                 *messages,
-                {"role": "assistant", "content": content},
+                {"role": "assistant", "content": content or "(empty)"},
                 {
                     "role": "user",
                     "content": f"{error}\nReply again with the corrected JSON only.",
@@ -65,6 +69,13 @@ class LiteLLMNavigator:
         raise NavigatorError(
             f"No valid response after {self.max_retries + 1} attempts: {error}"
         )
+
+    def _call(self, messages: list[dict], plain: bool):
+        kwargs: dict = {"model": self.model, "messages": messages, "drop_params": True}
+        if not plain:
+            kwargs["response_format"] = {"type": "json_object"}
+            kwargs["temperature"] = self.temperature
+        return litellm.completion(**kwargs)
 
     @staticmethod
     def _check(

@@ -80,6 +80,7 @@ def test_call_parameters(monkeypatch):
     assert calls[0]["model"] == "gemini/x"
     assert calls[0]["temperature"] == 0.2
     assert calls[0]["response_format"] == {"type": "json_object"}
+    assert calls[0]["drop_params"] is True
 
 
 def test_strips_markdown_fences(monkeypatch):
@@ -165,3 +166,55 @@ def test_fake_navigator_callable():
     assert fake.decide(make_req()) is resp
     assert fake.decide(make_req()) is resp
     assert len(fake.requests) == 2
+
+
+def test_bad_request_falls_back_without_response_format(monkeypatch):
+    err = litellm.BadRequestError("response_format unsupported", "x", "p")
+    calls = []
+    patch(monkeypatch, [err, VALID_JSON], calls)
+    assert LiteLLMNavigator("x").decide(make_req()).screen_name == "Liste"
+    assert len(calls) == 2
+    assert "response_format" not in calls[1]
+    assert "temperature" not in calls[1]
+
+
+def test_fallback_does_not_consume_retry(monkeypatch):
+    err = litellm.UnsupportedParamsError("nope", "x", "p")
+    calls = []
+    patch(monkeypatch, [err, "bad", VALID_JSON], calls)
+    assert (
+        LiteLLMNavigator("x", max_retries=1).decide(make_req()).screen_name == "Liste"
+    )
+    assert len(calls) == 3
+
+
+def test_json_mode_off_sends_no_response_format(monkeypatch):
+    calls = []
+    patch(monkeypatch, [VALID_JSON], calls)
+    LiteLLMNavigator("x", json_mode=False).decide(make_req())
+    assert "response_format" not in calls[0]
+
+
+def test_empty_content_echoed_as_placeholder(monkeypatch):
+    calls = []
+    patch(monkeypatch, ["", VALID_JSON], calls)
+    LiteLLMNavigator("x").decide(make_req())
+    assert calls[1]["messages"][-2] == {"role": "assistant", "content": "(empty)"}
+
+
+def test_invalid_action_triggers_retry(monkeypatch):
+    bad = response_json(actions=[{"type": "tap"}])
+    calls = []
+    patch(monkeypatch, [bad, VALID_JSON], calls)
+    assert LiteLLMNavigator("x").decide(make_req()).actions == []
+    assert len(calls) == 2
+
+
+def test_rel_point_bounded():
+    from pydantic import ValidationError
+
+    from adb_atlas.ai.schema import AiAction
+
+    with pytest.raises(ValidationError):
+        AiAction(type="tap", rel_point=(1.5, 0.2))
+    AiAction(type="tap", rel_point=(0.5, 0.2))

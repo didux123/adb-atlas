@@ -1,8 +1,8 @@
 """Request/response models exchanged with the AI navigator."""
 
-from typing import Literal, Protocol
+from typing import Annotated, Literal, Protocol
 
-from pydantic import BaseModel
+from pydantic import BaseModel, Field, model_validator
 
 from adb_atlas.contract import MissingVariable
 
@@ -12,6 +12,12 @@ class VariableInfo(BaseModel):
     kind: Literal["text", "secret", "file"]
     # text value; "filename (mime)" for files; None for secrets
     value: str | None = None
+
+    @model_validator(mode="after")
+    def _no_secret_value(self) -> "VariableInfo":
+        if self.kind == "secret":
+            self.value = None
+        return self
 
 
 class NavigatorRequest(BaseModel):
@@ -41,13 +47,37 @@ AiActionType = Literal[
 class AiAction(BaseModel):
     type: AiActionType
     element_index: int | None = None
-    rel_point: tuple[float, float] | None = None
+    rel_point: (
+        tuple[Annotated[float, Field(ge=0, le=1)], Annotated[float, Field(ge=0, le=1)]]
+        | None
+    ) = None
     text_template: str | None = None
     direction: Literal["up", "down", "left", "right"] | None = None
     package: str | None = None
     file_var: str | None = None
     missing: MissingVariable | None = None
     field_role: str | None = None
+
+    @model_validator(mode="after")
+    def _required_fields(self) -> "AiAction":
+        t = self.type
+        if (
+            t in ("tap", "long_press")
+            and self.element_index is None
+            and self.rel_point is None
+        ):
+            raise ValueError(f"{t} requires element_index or rel_point")
+        if t == "type_text" and (self.element_index is None or not self.text_template):
+            raise ValueError("type_text requires element_index and text_template")
+        if t == "swipe" and self.direction is None:
+            raise ValueError("swipe requires direction")
+        if t == "launch_app" and not self.package:
+            raise ValueError("launch_app requires package")
+        if t == "push_file" and not self.file_var:
+            raise ValueError("push_file requires file_var")
+        if t == "need_variable" and self.missing is None:
+            raise ValueError("need_variable requires missing")
+        return self
 
 
 class NavigatorResponse(BaseModel):

@@ -35,6 +35,16 @@ or already accomplished on this screen. If the goal cannot be achieved, set \
 "impossible_reason".
 - "screen_name" and "screen_description" describe the screen itself, independent of \
 the goal and of variable content (a short, stable name).
+- Take the current state into account: skip fields already filled with the right value, \
+and do not redo an action already listed in History. "goal_reached": true with an empty \
+"actions" list is valid when the goal is already achieved on this screen.
+- History lists the actions already done in this run. A Hint, when present, explains a \
+problem: "loop" = the previous recipe did not move the screen, try something else; \
+"selector not found" = re-identify the elements from the list below; "variables added" = \
+new variables are now available.
+- Required fields per action type: tap / long_press: element_index or rel_point; \
+type_text: element_index + text_template; swipe: direction; launch_app: package; \
+push_file: file_var; need_variable: missing; back / home / wait: nothing.
 - Use "field_role" to say what a field is for (e.g. recipient, message body).
 """
 

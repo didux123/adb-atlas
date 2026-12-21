@@ -74,3 +74,22 @@ def test_user_message_plain_text_lines():
     assert "- type_text {contact}" in user
     assert "Liste" in user
     assert "boucle détectée" in user
+
+
+def test_secret_with_value_never_in_messages():
+    v = VariableInfo(name="code", kind="secret", value="s3cr3t-1234")
+    assert v.value is None
+    msgs = build_messages(make_req(variables=[v]), vision=True)
+    assert "s3cr3t-1234" not in json.dumps(msgs)
+
+
+def test_system_prompt_state_and_required_fields():
+    system = build_messages(make_req(), vision=False)[0]["content"]
+    for kw in (
+        "already filled",
+        "loop",
+        "selector not found",
+        "variables added",
+        "text_template",
+    ):
+        assert kw in system
