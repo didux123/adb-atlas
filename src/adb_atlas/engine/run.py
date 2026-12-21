@@ -105,6 +105,9 @@ class Run(Serving, Discovery, Generation, Queries, Replays, Instances):
         self._regenerations: dict[str, int] = {}
         self._gen_asked: set[str] = set()
         self._just_generated: set[str] = set()
+        self._generated_history: dict[str, list[VariableValue]] = {}
+        self._retired_secrets: list[Secret] = []
+        self._typed_on: dict[str, str] = {}
         # need_variable emitted in this run: name → (what was asked, screen ident);
         # a type_text of that name learned on that screen stores it (stable names)
         self._needs: dict[str, tuple[MissingVariable, str | None]] = {}
@@ -244,6 +247,8 @@ class Run(Serving, Discovery, Generation, Queries, Replays, Instances):
         given = {
             name: self._as_secret(name, value) for name, value in variables.items()
         }
+        for name, value in given.items():  # a replaced Secret stays masked
+            self._retire(name, value)
         self._variables.update(given)
         for name in given:  # the caller's value: no longer one Atlas created
             self._generated.pop(name, None)
@@ -284,7 +289,7 @@ class Run(Serving, Discovery, Generation, Queries, Replays, Instances):
 
     def _redact(self, text: str) -> str:
         """Secret values (and their JSON-escaped forms) masked, before storage."""
-        redact = serve.secret_redactor(self._variables)
+        redact = serve.secret_redactor(self._masking())
         return redact(text) if redact else text
 
     # ---- learning --------------------------------------------------------------------

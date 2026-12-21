@@ -3,7 +3,7 @@
 import string
 
 import pytest
-from helpers import ai_tap, ai_type, idx_of, obs, resp
+from helpers import ai_tap, ai_type, idx_of, obs, obs_xml, read_fixture, resp
 from test_run_lifecycle import dump_all_tables
 
 from adb_atlas import Outcome, Secret
@@ -306,7 +306,7 @@ def test_need_again_for_a_generated_text_regenerates_it(atlas_factory, store):
     assert store.recent_runs()[0]["variables"] == {"username": "bob_2"}
 
 
-def test_new_generated_value_replaces_the_text(atlas_factory):
+def test_unsolicited_generated_value_keeps_the_in_use_text(atlas_factory):
     nav = FakeNavigator([type_resp(username="bob_1"), type_resp(username="bob_9")])
     run = atlas_factory(nav).start_run("d", GOAL, {}, generate=["username"])
     run.next_step(obs("conversation_empty.xml"))
@@ -314,7 +314,22 @@ def test_new_generated_value_replaces_the_text(atlas_factory):
     run.next_step(obs("conversation_filled.xml"))
     run.report(Outcome(ok=True))
     a = run.next_step(obs("conversation_empty.xml", activity="Taken"))
-    assert a.text == "bob_9" and run.generated["username"] == "bob_9"
+    assert a.text == "bob_1" and run.generated["username"] == "bob_1"
+    assert run.generated_history == {"username": ["bob_1"]}
+
+
+def test_generated_value_with_a_refusal_replaces_the_text(atlas_factory):
+    refusal = with_generated(need_resp("username"), username="bob_2")
+    nav = FakeNavigator([type_resp(username="bob_1"), refusal, type_resp()])
+    run = atlas_factory(nav).start_run("d", GOAL, {}, generate=["username"])
+    run.next_step(obs("conversation_empty.xml"))
+    run.report(Outcome(ok=True))
+    run.next_step(obs("conversation_filled.xml"))
+    run.report(Outcome(ok=True))
+    a = run.next_step(obs("conversation_empty.xml", activity="Taken"))
+    assert nav.requests[2].hint == "variables added"
+    assert a.text == "bob_2"
+    assert run.generated_history == {"username": ["bob_1", "bob_2"]}
 
 
 def test_password_regeneration_is_capped(atlas_factory):
@@ -335,25 +350,22 @@ def test_password_regeneration_is_capped(atlas_factory):
     assert a.type == "need_variable" and a.missing.name == "pw"
 
 
-def test_text_regeneration_is_capped(atlas_factory):
+def test_text_regeneration_is_capped_and_keeps_the_in_use_value(atlas_factory):
     count = {"n": 0}
 
-    def script(req):
+    def script(req):  # "username taken" with a new value, every time
         count["n"] += 1
-        return type_resp(username=f"bob_{count['n']}")
+        return with_generated(need_resp("username"), username=f"bob_{count['n']}")
 
     nav = FakeNavigator(script)
     run = atlas_factory(nav).start_run("d", GOAL, {}, generate=["username"])
-    texts = []
-    for i in range(8):  # a new screen each time: one AI answer, one new value
-        a = run.next_step(obs("conversation_empty.xml", activity=f"A{i}"))
-        texts.append(a.text if a.type == "type_text" else a.type)
-        if a.type != "type_text":
-            break
-        run.report(Outcome(ok=True))
-    # bob_1 then 5 replacements; the 6th replacement is refused: caller asked
-    assert texts == [*(f"bob_{n}" for n in range(1, 7)), "need_variable"]
-    assert "username" not in run.generated
+    a = run.next_step(obs("conversation_empty.xml"))
+    # bob_1 then 5 replacements; the 6th is refused, the in-use value kept,
+    # and the caller is asked (need_variable cap)
+    assert a.type == "need_variable" and a.missing.name == "username"
+    assert run.generated == {"username": "bob_6"}
+    assert run.generated_history["username"] == [f"bob_{n}" for n in range(1, 7)]
+    assert run._variables["username"] == "bob_6"
 
 
 # ---- C. replay ------------------------------------------------------------------------
@@ -441,3 +453,127 @@ def test_stored_recipe_with_10_swipes_serves_three_at_replay(atlas_factory, stor
     assert a.type == "tap"
     stored = store.get_policy(GOAL, screen_id).recipe
     assert sum(s.type == "swipe" for s in stored) <= 3  # re-saved capped
+
+
+# ---- fix round 1: retired secrets, in-use values, history, length ---------------------
+
+
+def filled_with(value: str):
+    xml = read_fixture("conversation_filled.xml").replace(
+        'text="Bonjour Paul"', f'text="{value}"'
+    )
+    assert value in xml
+    return obs_xml(xml)
+
+
+def test_regenerated_password_old_and_new_values_stay_masked(atlas_factory, store):
+    # probe: pw typed, the field shows it, the AI says "trop faible": pw is
+    # regenerated; the old value still on screen must stay masked everywhere
+    spec = GenerateSpec(name="pw", kind="password")
+    nav = FakeNavigator(
+        [
+            resp("Inscription", actions=[ai_type(EDIT, "{pw}")]),
+            need_resp("pw", "password", "mot de passe trop faible"),
+            resp("Inscription", actions=[ai_type(EDIT, "{pw}"), ai_tap(SEND)]),
+            resp("Fin", goal_reached=True),
+        ]
+    )
+    run = atlas_factory(nav).start_run("d", GOAL, {}, generate=[spec])
+    a = run.next_step(obs("conversation_empty.xml"))
+    old = run.generated["pw"].reveal()
+    assert a.text == old
+    run.report(Outcome(ok=True))
+    b = run.next_step(filled_with(old))  # extend → need → regenerate → asked again
+    new = run.generated["pw"].reveal()
+    assert new != old and b.type == "type_text" and b.text == new
+    assert [v.reveal() for v in run.generated_history["pw"]] == [old, new]
+    assert [v.reveal() for v in run.retired_secrets] == [old]
+    run.report(Outcome(ok=True))
+    run.next_step(filled_with(new))
+    run.report(Outcome(ok=True))
+    run.next_step(filled_with(new))
+    assert len(nav.requests) == 4
+    sent, stored = requests_text(nav), dump_all_tables(store.engine)
+    for value in (old, new):
+        assert value not in sent and value not in stored
+    assert run._redact(f"pw was {old}") == "pw was ***"
+
+
+def test_provided_over_secret_stays_masked(atlas_factory):
+    spec = GenerateSpec(name="pw", kind="password")
+    run = atlas_factory(FakeNavigator([type_resp("pw")])).start_run(
+        "d", GOAL, {}, generate=[spec]
+    )
+    run.next_step(obs("conversation_empty.xml"))
+    old = run.generated["pw"].reveal()
+    run.provide({"pw": "MyOwnPass99"})
+    assert [v.reveal() for v in run.retired_secrets] == [old]
+    assert run._redact(f"{old} MyOwnPass99") == "*** ***"
+    assert run.generated == {} and len(run.generated_history["pw"]) == 1
+
+
+def test_password_typed_elsewhere_is_never_regenerated(atlas_factory):
+    spec = GenerateSpec(name="pw", kind="password")
+    nav = FakeNavigator([type_resp("pw"), need_resp("pw", "password", "mot de passe")])
+    run = atlas_factory(nav).start_run("d", GOAL, {}, generate=[spec])
+    run.next_step(obs("conversation_empty.xml"))
+    first = run.generated["pw"]
+    run.report(Outcome(ok=True))
+    run.next_step(obs("conversation_filled.xml"))
+    run.report(Outcome(ok=True))
+    a = run.next_step(obs("conversation_empty.xml", activity="Login"))
+    assert a.type == "need_variable" and a.missing.name == "pw"
+    assert run.generated["pw"] is first and len(run.generated_history["pw"]) == 1
+
+
+def test_need_for_a_provided_value_goes_to_the_caller(atlas_factory):
+    spec = GenerateSpec(name="pw", kind="password")
+    nav = FakeNavigator([need_resp("pw", "password", "mot de passe")])
+    run = atlas_factory(nav).start_run("d", GOAL, {}, generate=[spec])
+    run.provide({"pw": "Mine123!"})
+    a = run.next_step(obs("conversation_empty.xml"))
+    assert a.type == "need_variable" and run.generated == {}
+
+
+@pytest.mark.parametrize(
+    ("kind", "length", "hint", "expected"),
+    [
+        ("password", 12, "", 12),
+        ("password", None, "12", 12),
+        ("password", None, "8-12 caractères", 12),
+        ("password", None, "entre 8 à 20", 20),
+        ("password", None, "", 16),
+        ("password", 3, "", 6),
+        ("password", None, "200", 64),
+        ("code", None, "4", 4),
+        ("code", 2, "", 4),
+        ("code", None, "", 6),
+        ("code", 30, "", 12),
+    ],
+)
+def test_generated_length(kind, length, hint, expected):
+    from adb_atlas.generate import generated_length
+
+    spec = GenerateSpec(name="x", kind=kind, length=length, hint=hint)
+    assert generated_length(spec) == expected
+
+
+def test_password_length_from_hint_keeps_the_class_rule(atlas_factory):
+    spec = GenerateSpec.parse("pw:password:12")
+    assert spec.kind == "password" and spec.hint == "12"
+    run = atlas_factory(FakeNavigator([type_resp("pw")])).start_run(
+        "d", GOAL, {}, generate=[spec]
+    )
+    a = run.next_step(obs("conversation_empty.xml"))
+    assert len(a.text) == 12
+    assert any(c in SYMBOLS for c in a.text) and any(c.isdigit() for c in a.text)
+    assert len(generate_password(6)) == 6
+
+
+def test_code_length_from_spec(atlas_factory):
+    spec = GenerateSpec(name="pin", kind="code", length=4)
+    run = atlas_factory(FakeNavigator([type_resp("pin")])).start_run(
+        "d", GOAL, {}, generate=[spec]
+    )
+    a = run.next_step(obs("conversation_empty.xml"))
+    assert len(a.text) == 4 and a.text.isdigit()

@@ -185,6 +185,9 @@ class GenerateSpec(BaseModel):
     name: str
     kind: GenerateKind = "text"
     hint: str = ""
+    # password/code length (else read from the hint, e.g. "12" or "8-12");
+    # clamped to 6-64 (password) / 4-12 (code)
+    length: int | None = None
 
     @field_validator("name")
     @classmethod

@@ -49,12 +49,24 @@ def redact(text: str, variables: Mapping[str, VariableValue]) -> str:
 
 
 def masking(run_: Any, variables: Mapping[str, VariableValue]) -> dict[str, Any]:
-    """The variables to mask lines with: the caller's plus the ones Atlas
-    created in the run (task 21: a generated password is a Secret too)."""
+    """The variables to mask lines with: the caller's, the ones Atlas created
+    in the run and every earlier value of them, and the run's replaced Secrets
+    (task 21: a regenerated password may still show on screen)."""
+    out: dict[str, Any] = {}
+    retired = getattr(run_, "retired_secrets", None) or ()
+    history = getattr(run_, "generated_history", None)
+    earlier = [
+        value
+        for values in (history.values() if isinstance(history, Mapping) else ())
+        for value in values
+    ]
+    for i, value in enumerate([*retired, *earlier]):
+        out[f" masked{i}"] = value
     generated = getattr(run_, "generated", None)
-    if not isinstance(generated, Mapping) or not generated:
-        return dict(variables)
-    return {**generated, **variables}
+    if isinstance(generated, Mapping):
+        out.update(generated)
+    out.update(variables)
+    return out
 
 
 def describe(action: Action) -> str:

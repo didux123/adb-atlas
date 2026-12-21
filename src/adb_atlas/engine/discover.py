@@ -115,6 +115,7 @@ class Discovery:
 
         def _redact(self, text: str) -> str: ...
         def _accept_generated(self, resp: NavigatorResponse) -> None: ...
+        def _masking(self) -> dict[str, VariableValue]: ...
         def _pin_instance(self, recipe: Recipe, ctx: ObsContext) -> None: ...
         def _instance_ok(self, nodes: Iterable[NodeLike], ctx: ObsContext) -> bool: ...
         def _goal_instance(
@@ -145,7 +146,7 @@ class Discovery:
                 description=self._redact(resp.screen_description),
                 is_obstacle=resp.is_obstacle,
                 thumbnail=serve.thumbnail(ctx.obs.screenshot),
-                elements=serve.elements(ctx.root, self._variables),
+                elements=serve.elements(ctx.root, self._masking()),
                 locale=ctx.obs.locale,
                 app_version=ctx.obs.app_version,
             )
@@ -283,7 +284,7 @@ class Discovery:
             step_idx=step_idx,
             model=getattr(self._nav, "model", None),
             latency_ms=int((time.monotonic() - started) * 1000),
-            redact=serve.secret_redactor(self._variables),
+            redact=serve.secret_redactor(self._masking()),
         )
         try:  # best-effort: the log never changes a run's outcome
             self._store.add_ai_call(self.id, **row)
@@ -408,7 +409,8 @@ class Discovery:
         """A recipe as stored: swipes collapsed then capped (at most 3 in a row,
         task 21), AI-written labels redacted."""
         kept = serve.cap_swipes(serve.collapse_swipes(steps))
-        return [serve.redact_step(s, self._variables) for s in kept]
+        masking = self._masking()
+        return [serve.redact_step(s, masking) for s in kept]
 
     def _repair(self, ctx: ObsContext) -> Action:
         """No selector of the current step resolves: re-identify with the AI."""
@@ -514,7 +516,7 @@ class Discovery:
         return NavigatorRequest(
             goal=self.goal,
             variables=serve.variable_infos(self._variables),
-            elements=serve.elements(ctx.root, self._variables),
+            elements=serve.elements(ctx.root, self._masking()),
             screenshot=ctx.obs.screenshot,
             history=self._history[-HISTORY_SIZE:],
             previous_screen=self._previous_name,

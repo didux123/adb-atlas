@@ -1128,3 +1128,21 @@ def test_generated_secret_masked_in_driven_lines(stubs):
     r = invoke("--generate", "pw:password")
     assert r.exit_code == 0, r.output
     assert "[atlas] tap" in r.output and "Zx9secretpw" not in r.output
+
+
+def test_retired_generated_secret_masked_in_driven_lines(stubs):
+    _, run, _ = stubs([act("tap", reason="old OldPw1!x and NewPw2!y"), act("done")])
+    run.generated = {"pw": Secret("NewPw2!y")}
+    run.generated_history = {"pw": [Secret("OldPw1!x"), Secret("NewPw2!y")]}
+    run.retired_secrets = (Secret("OldPw1!x"),)
+    r = invoke("--generate", "pw:password")
+    assert r.exit_code == 0, r.output
+    assert "OldPw1!x" not in r.output and "NewPw2!y" not in r.output
+
+
+def test_parse_generate_length_syntax():
+    from adb_atlas.cli import parse_generate
+    from adb_atlas.generate import generated_length
+
+    (spec,) = parse_generate(["pw:password:12"])
+    assert generated_length(spec) == 12

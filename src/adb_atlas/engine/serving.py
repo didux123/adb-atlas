@@ -51,6 +51,8 @@ class Serving:
         def _repair(self, ctx: ObsContext) -> Action: ...
         def _mark_served(self, recipe: Recipe) -> None: ...
         def _ensure_generated(self, ctx: ObsContext, names: set[str]) -> None: ...
+        def _note_typed(self, ctx: ObsContext, template: str | None) -> None: ...
+        def _masking(self) -> dict[str, VariableValue]: ...
         def _generatable_need(
             self, ctx: ObsContext, missing: MissingVariable | None
         ) -> Action | None: ...
@@ -159,6 +161,8 @@ class Serving:
                 ctx,
             )
         self._emit(action, ctx, policy_id=recipe.policy_id, pos=pos, step=step)
+        if step.type == "type_text":
+            self._note_typed(ctx, step.text_template)
         assert self._last_row is not None
         self._pending = Pending(
             step,
@@ -196,7 +200,7 @@ class Serving:
             screen_id=ctx.screen_id if ctx else None,
             policy_id=policy_id,
             recipe_pos=pos,
-            action=serve.masked_action(action, step, self._variables),
+            action=serve.masked_action(action, step, self._masking()),
             source=action.source,
         )
         self._steps += 1

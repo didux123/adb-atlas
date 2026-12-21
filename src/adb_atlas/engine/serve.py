@@ -92,10 +92,25 @@ def masked_action(
         data["text"] = MASK
     redact = secret_redactor(variables)
     if redact is not None:
-        if data.get("reason"):
-            data["reason"] = redact(data["reason"])
+        for key in ("reason", "text"):
+            if data.get(key):
+                data[key] = redact(data[key])
         _redact_missing(data.get("missing"), redact)
+        target = data.get("target") or {}
+        _redact_selector(target.get("selector"), redact)
     return data
+
+
+def _redact_selector(
+    selector: dict[str, Any] | None, redact: Callable[[str], str]
+) -> None:
+    """Screen texts kept in a selector: a Secret the run no longer holds (a
+    regenerated password still shown in a field) is not templatized, so masked."""
+    if not selector:
+        return
+    for key in ("text", "content_desc"):
+        if selector.get(key):
+            selector[key] = redact(selector[key])
 
 
 def _redact_missing(
@@ -121,6 +136,8 @@ def redact_step(step: RecipeStep, variables: Mapping[str, VariableValue]) -> Rec
         data["field_role"] = redact(data["field_role"])
     _redact_missing(data.get("missing"), redact)
     _redact_missing(data.get("need"), redact)
+    for selector in data.get("selectors") or []:
+        _redact_selector(selector, redact)
     return RecipeStep.model_validate(data)
 
 
