@@ -184,8 +184,11 @@ def _merge_apps(old: list[dict[str, Any]], info: DeviceInfo) -> list[dict[str, A
 
 
 def _action_hash(action: RecipeStep) -> str:
+    # `need` (task 17) is metadata of a step, not its identity: hashes stay stable
     blob = json.dumps(
-        action.model_dump(mode="json"), sort_keys=True, ensure_ascii=False
+        action.model_dump(mode="json", exclude={"need"}),
+        sort_keys=True,
+        ensure_ascii=False,
     )
     return hashlib.sha256(blob.encode()).hexdigest()
 
@@ -611,8 +614,13 @@ class AtlasStore:
     # ---- runs ------------------------------------------------------------------------
 
     def create_run(
-        self, device_id: str, goal: str, masked_variables: dict[str, Any]
+        self,
+        device_id: str,
+        goal: str,
+        masked_variables: dict[str, Any],
+        timeout_s: int | None = None,
     ) -> str:
+        """`timeout_s`: this run's inactivity timeout (None: the config default)."""
         run_id = str(uuid.uuid4())
         with self._sessions.begin() as session:
             session.add(
@@ -621,6 +629,7 @@ class AtlasStore:
                     device_id=device_id,
                     goal=goal,
                     variables=masked_variables,
+                    timeout_s=timeout_s,
                 )
             )
             self._notify(session, "run", {"id": run_id})
@@ -680,10 +689,24 @@ class AtlasStore:
             self._notify(session, "step", {"id": step_id, "run_id": step.run_id})
 
     def expire_stale_runs(self, older_than: timedelta) -> int:
-        cutoff = utcnow() - older_than
+        """Expire running runs inactive for longer than their own timeout
+        (`timeout_s`), else `older_than` (the config default)."""
+        now = utcnow()
         with self._sessions.begin() as session:
-            stale = Run.status == "running", Run.updated_at < cutoff
-            ids = list(session.scalars(select(Run.id).where(*stale)))
+            rows = session.execute(
+                select(Run.id, Run.updated_at, Run.timeout_s).where(
+                    Run.status == "running"
+                )
+            ).all()
+            ids = []
+            for run_id, updated_at, timeout_s in rows:
+                if updated_at.tzinfo is None:  # SQLite returns naive UTC
+                    updated_at = updated_at.replace(tzinfo=UTC)
+                limit = (
+                    older_than if timeout_s is None else timedelta(seconds=timeout_s)
+                )
+                if updated_at < now - limit:
+                    ids.append(run_id)
             if not ids:
                 return 0
             session.execute(

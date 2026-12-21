@@ -10,6 +10,11 @@ _PLACEHOLDER = re.compile(r"\{(\w+)\}")
 _MIN_LEN = 2
 
 
+def placeholders(template: str) -> list[str]:
+    """Variable names a template references, in order."""
+    return _PLACEHOLDER.findall(template)
+
+
 def render(template: str, variables: Mapping[str, VariableValue]) -> str:
     def sub(m: re.Match[str]) -> str:
         value = variables[m.group(1)]  # KeyError if unknown

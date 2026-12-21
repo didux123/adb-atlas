@@ -210,3 +210,23 @@ def test_instance_templates_on_postgres(pg_store):
             {"i": p.id},
         ).scalar_one()
     assert kind == "array"
+
+
+def test_per_run_timeout_on_postgres(pg_store):
+    from datetime import timedelta
+
+    from sqlalchemy import update
+
+    from adb_atlas.knowledge.models import Run, utcnow
+
+    waiting = pg_store.create_run("dev", "G", {}, timeout_s=3 * 3600)
+    default = pg_store.create_run("dev", "G2", {})
+    with pg_store._sessions.begin() as s:
+        s.execute(
+            update(Run)
+            .where(Run.id.in_([waiting, default]))
+            .values(updated_at=utcnow() - timedelta(hours=2))
+        )
+    assert pg_store.expire_stale_runs(timedelta(minutes=30)) == 1
+    statuses = {r["id"]: r["status"] for r in pg_store.recent_runs()}
+    assert statuses[waiting] == "running" and statuses[default] == "expired"

@@ -6,8 +6,10 @@ from adb_atlas.contract import (
     AppInfo,
     DeviceInfo,
     File,
+    MissingVariable,
     Observation,
     Outcome,
+    ResolvableSpec,
     Secret,
 )
 from adb_atlas.engine.navigate import NavigationRun
@@ -20,9 +22,11 @@ __all__ = [
     "AtlasConfig",
     "DeviceInfo",
     "File",
+    "MissingVariable",
     "NavigationRun",
     "Observation",
     "Outcome",
+    "ResolvableSpec",
     "Run",
     "RunFinishedError",
     "Secret",

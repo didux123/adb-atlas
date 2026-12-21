@@ -342,6 +342,8 @@ def merge_selectors(
         for sel in fresh.selectors:
             if sel not in target.selectors:
                 target.selectors.append(sel)
+        if target.need is None and fresh.need is not None:
+            target.need = fresh.need
     return merged
 
 

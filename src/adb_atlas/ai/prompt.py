@@ -24,8 +24,16 @@ NEVER write a variable's value literally. Secret variables are referenced only b
 (e.g. {{code}}); you never see their value.
 - To send a file/photo: use "push_file" (with "file_var" naming a file variable) BEFORE \
 opening a media picker, then pick the first item shown in the picker.
-- If a required field has no matching variable, use "need_variable" with "missing" \
-(name and description) instead of inventing a value.
+- If a required field has no matching variable (a verification code sent by email \
+or SMS, a password, a choice only the user can make...), use "need_variable" with \
+"missing" instead of inventing a value; the caller supplies it, possibly after \
+waiting. "missing" has "name", "description", "kind" ("text", "otp_email", \
+"otp_sms", "password", "choice" or "file"), "secret" and "options". When \
+"Resolvable inputs" are listed, reuse the name of the one that fits; otherwise \
+invent a short snake_case name. Set "secret" to true for otp_email, otp_sms and \
+password. For "choice", set "options" to the choices visible on screen (at most \
+20, each at most 80 characters). Once provided, the input is a variable: type it \
+with its template (e.g. {{otp_email}}).
 - Leave optional fields empty.
 - Set "is_obstacle" to true for popups, ads or permission dialogs unrelated to the \
 goal; the actions then dismiss them (e.g. tap Close / Not now).
@@ -88,6 +96,11 @@ def _user_text(req: NavigatorRequest) -> str:
         )
     if req.entity_vars:
         lines.append(f"Entity variables: {', '.join(req.entity_vars)}")
+    if req.resolvables:
+        lines += ["", "Resolvable inputs (the caller supplies them via need_variable):"]
+        for r in req.resolvables:
+            desc = f": {r.description}" if r.description else ""
+            lines.append(f"- {r.name} ({r.kind}){desc}")
     lines += ["", f"Previous screen: {req.previous_screen or '(none)'}", "", "History:"]
     lines += [f"- {h}" for h in req.history] or ["(none)"]
     if req.hint:

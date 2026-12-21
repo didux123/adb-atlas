@@ -4,7 +4,14 @@ from __future__ import annotations
 
 from typing import TYPE_CHECKING, Literal
 
-from adb_atlas.contract import Action, MissingVariable, RunStatus, Target, VariableValue
+from adb_atlas.contract import (
+    Action,
+    MissingVariable,
+    ResolvableSpec,
+    RunStatus,
+    Target,
+    VariableValue,
+)
 from adb_atlas.engine import serve
 from adb_atlas.engine.discover import HISTORY_SIZE
 from adb_atlas.engine.state import Ledger, ObsContext, Pending, Recipe, Source
@@ -34,6 +41,9 @@ class Serving:
     _failed_now: set[int]
     _ledger: Ledger
     _content_moved: bool
+    _resolvables: dict[str, ResolvableSpec]
+    _needs: dict[str, tuple[MissingVariable, str | None]]
+    _need_resume: str | None
 
     if TYPE_CHECKING:
 
@@ -74,6 +84,21 @@ class Serving:
             self._mark_served(recipe)
         return action
 
+    def _missing(self, step: RecipeStep, name: str) -> MissingVariable:
+        """What to ask for a variable a replayed step lacks: the need stored with
+        the step (the same name/kind/secret as when learned), else the caller's
+        resolvable of that name, else a plain text input."""
+        if step.need is not None and step.need.name == name:
+            return step.need
+        spec = self._resolvables.get(name)
+        if spec is not None:
+            return MissingVariable(
+                name=name,
+                description=spec.description or "required by the recipe",
+                kind=spec.kind,
+            )
+        return MissingVariable(name=name, description="required by the recipe")
+
     def _can_rescroll(self, recipe: Recipe) -> bool:
         """Scroll-until-visible: previous step a swipe, list still moving, bounded."""
         return (
@@ -107,9 +132,10 @@ class Serving:
                 step, target, ctx, self._variables, source, reason
             )
         except KeyError as exc:  # template names a variable the caller did not give
-            self._recipe = None
             name = exc.args[0]
-            missing = MissingVariable(name=name, description="required by the recipe")
+            missing = self._missing(step, name)
+            # kept at this step: provide() resumes it without the AI (task 17)
+            self._need_resume = name
             return self._emit(
                 Action(
                     type="need_variable",
@@ -147,6 +173,9 @@ class Serving:
     ) -> Action:
         """Record the action as a run step (masked) and count it."""
         self._last_action = action
+        if action.type == "need_variable" and action.missing is not None:
+            ident = ctx.ident if ctx is not None else None
+            self._needs[action.missing.name] = (action.missing, ident)
         self._last_row = self._store.add_run_step(
             self.id,
             screen_id=ctx.screen_id if ctx else None,

@@ -1,8 +1,9 @@
 """Public contract between the calling tool and Atlas."""
 
+import re
 from typing import Any, Literal
 
-from pydantic import BaseModel
+from pydantic import BaseModel, field_validator, model_validator
 
 
 class File(BaseModel):
@@ -93,9 +94,63 @@ ActionType = Literal[
 ]
 
 
+# what a missing input is, so the caller can route it to its own resolver
+NeedKind = Literal["text", "otp_email", "otp_sms", "password", "choice", "file"]
+# kinds whose value is always secret (masked everywhere, hidden when prompted)
+SECRET_KINDS: frozenset[str] = frozenset({"otp_email", "otp_sms", "password"})
+MAX_OPTIONS = 20
+MAX_OPTION_LEN = 80
+_NAME = re.compile(r"^\w+$")
+
+
 class MissingVariable(BaseModel):
+    """An input Atlas cannot know (need_variable): the caller supplies it with
+    `run.provide({name: value})`, possibly after waiting (an email code)."""
+
     name: str
     description: str
+    kind: NeedKind = "text"
+    # always True for otp_email / otp_sms / password; may be set for other kinds
+    secret: bool = False
+    options: list[str] | None = None  # the visible choices, for kind "choice"
+
+    @field_validator("options")
+    @classmethod
+    def _bounded_options(cls, value: list[str] | None) -> list[str] | None:
+        if value is None:
+            return value
+        if len(value) > MAX_OPTIONS:
+            raise ValueError(f"at most {MAX_OPTIONS} options")
+        if any(len(option) > MAX_OPTION_LEN for option in value):
+            raise ValueError(f"options are at most {MAX_OPTION_LEN} characters")
+        return value
+
+    @model_validator(mode="after")
+    def _secret_kinds(self) -> "MissingVariable":
+        if self.kind in SECRET_KINDS:
+            self.secret = True
+        return self
+
+
+class ResolvableSpec(BaseModel):
+    """An input the caller knows how to supply on request (start_run resolvables):
+    e.g. `ResolvableSpec(name="otp_email", kind="otp_email")` for a code it reads
+    from its own mailbox. The AI reuses these names in need_variable."""
+
+    name: str
+    kind: NeedKind = "text"
+    description: str = ""
+
+    @field_validator("name")
+    @classmethod
+    def _identifier(cls, value: str) -> str:
+        if not _NAME.match(value):
+            raise ValueError("name must be letters, digits or _ (a {template} name)")
+        return value
+
+    @property
+    def secret(self) -> bool:
+        return self.kind in SECRET_KINDS
 
 
 class Action(BaseModel):

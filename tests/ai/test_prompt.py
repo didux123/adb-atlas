@@ -203,3 +203,52 @@ def test_entity_vars_are_announced_to_the_ai():
     assert (
         "Entity variables" not in build_messages(make_req(), vision=False)[1]["content"]
     )
+
+
+# ---- task 17: caller-resolvable inputs ---------------------------------------------
+
+
+def test_resolvables_listed_in_prompt():
+    from adb_atlas.contract import ResolvableSpec
+
+    req = make_req(
+        resolvables=[
+            ResolvableSpec(name="otp_email", kind="otp_email", description="mail code"),
+            ResolvableSpec(name="pwd", kind="password"),
+        ]
+    )
+    text = build_messages(req, vision=False)[1]["content"]
+    assert "otp_email (otp_email): mail code" in text
+    assert "pwd (password)" in text
+    system = build_messages(req, vision=False)[0]["content"]
+    assert "reuse" in system.lower() and "snake_case" in system
+    assert '"secret"' in system and '"options"' in system
+
+
+def test_no_resolvables_section_without_resolvables():
+    text = build_messages(make_req(), vision=False)[1]["content"]
+    assert "Resolvable" not in text
+
+
+def test_need_variable_kind_validated_in_ai_response():
+    from pydantic import ValidationError
+
+    raw = {
+        "screen_name": "Code",
+        "screen_description": "d",
+        "is_obstacle": False,
+        "actions": [
+            {
+                "type": "need_variable",
+                "missing": {"name": "otp", "description": "d", "kind": "pigeon"},
+            }
+        ],
+        "goal_reached": False,
+    }
+    import pytest
+
+    with pytest.raises(ValidationError):
+        NavigatorResponse.model_validate(raw)
+    raw["actions"][0]["missing"]["kind"] = "otp_sms"
+    out = NavigatorResponse.model_validate(raw)
+    assert out.actions[0].missing.secret is True

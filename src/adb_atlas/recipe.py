@@ -19,6 +19,9 @@ class RecipeStep(BaseModel):
     file_var: str | None = None
     missing: MissingVariable | None = None
     field_role: str | None = None
+    # type_text of an input the caller supplied after need_variable (task 17): what
+    # to ask again, without the AI, when a replay lacks that variable
+    need: MissingVariable | None = None
 
 
 def step_signatures(step: RecipeStep) -> set[str]:

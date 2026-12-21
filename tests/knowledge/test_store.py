@@ -361,3 +361,23 @@ def test_side_effect_instance_screens_are_recipe_screens_only(store, screen):
     fx = store.goal_side_effect_steps(screen.package)
     assert fx.instance_screens == frozenset({screen.id})
     assert term.id in fx.terminals
+
+
+def test_expire_honours_per_run_timeout(store):
+    long_wait = store.create_run("dev", "G", {}, timeout_s=3 * 3600)
+    short = store.create_run("dev", "G2", {}, timeout_s=60)
+    default = store.create_run("dev", "G3", {})
+    with store._sessions.begin() as s:
+        s.execute(
+            update(Run)
+            .where(Run.id.in_([long_wait, default]))
+            .values(updated_at=utcnow() - timedelta(hours=2))
+        )
+        s.execute(
+            update(Run)
+            .where(Run.id == short)
+            .values(updated_at=utcnow() - timedelta(minutes=2))
+        )
+    assert store.expire_stale_runs(timedelta(minutes=30)) == 2
+    statuses = {r["id"]: r["status"] for r in store.recent_runs()}
+    assert statuses == {long_wait: "running", short: "expired", default: "expired"}

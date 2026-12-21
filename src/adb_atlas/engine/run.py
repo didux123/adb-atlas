@@ -9,10 +9,13 @@ from typing import TYPE_CHECKING, Any, Literal
 from adb_atlas.ai.schema import Navigator
 from adb_atlas.contract import (
     Action,
+    MissingVariable,
     Observation,
     Outcome,
     QueryKind,
+    ResolvableSpec,
     RunStatus,
+    Secret,
     VariableValue,
 )
 from adb_atlas.engine import serve
@@ -80,6 +83,7 @@ class Run(Serving, Discovery, Queries, Replays, Instances):
         store: AtlasStore,
         navigator: Navigator,
         entity_vars: Sequence[str] = (),
+        resolvables: Sequence[ResolvableSpec] = (),
     ) -> None:
         self.id = run_id
         self.device_id = device_id
@@ -88,6 +92,15 @@ class Run(Serving, Discovery, Queries, Replays, Instances):
         self._variables: dict[str, VariableValue] = dict(variables)
         # variables identifying an entity (contact, profile...), per the caller
         self._entity_vars: tuple[str, ...] = tuple(dict.fromkeys(entity_vars))
+        # inputs the caller can supply on request (task 17), by name
+        self._resolvables: dict[str, ResolvableSpec] = {
+            spec.name: spec for spec in resolvables
+        }
+        # need_variable emitted in this run: name → (what was asked, screen ident);
+        # a type_text of that name learned on that screen stores it (stable names)
+        self._needs: dict[str, tuple[MissingVariable, str | None]] = {}
+        # a replayed step lacked this variable: provide() resumes the recipe there
+        self._need_resume: str | None = None
         self._config = config
         self._store = store
         self._nav = navigator
@@ -160,6 +173,9 @@ class Run(Serving, Discovery, Queries, Replays, Instances):
         if isinstance(ctx, str):  # invalid dump or loading: nothing stored
             return self._emit(Action(type="wait", source="atlas", reason=ctx))
         hint = self._learn(ctx)
+        if self._need_resume is not None:  # asked, never provided: re-evaluate
+            self._need_resume = None
+            self._recipe = None
         action = self._decide(ctx, hint)
         self._ident, self._state, self._name = ctx.ident, ctx.state, ctx.name
         self._content = ctx.content
@@ -209,13 +225,33 @@ class Run(Serving, Discovery, Queries, Replays, Instances):
         self._close(status)
 
     def provide(self, variables: Mapping[str, VariableValue]) -> None:
-        """Add variables (after need_variable): the AI is asked again on this screen."""
+        """Add variables (after need_variable). A plain str for a secret input (an
+        otp_* / password kind, a need marked secret) is wrapped as a Secret.
+
+        A replayed recipe that lacked the variable resumes at its step without
+        the AI; otherwise the AI is asked again on this screen."""
         self._check_open()
-        self._variables.update(variables)
+        given = {
+            name: self._as_secret(name, value) for name, value in variables.items()
+        }
+        self._variables.update(given)
         self._store.update_run_variables(self.id, serve.mask_variables(self._variables))
+        resume, self._need_resume = self._need_resume, None
+        if resume is not None and resume in given and self._recipe is not None:
+            return  # the stored recipe already knows what to do with it
         self._recipe = None
         self._suspended = None
         self._provided_on = self._ident
+
+    def _as_secret(self, name: str, value: VariableValue) -> VariableValue:
+        if not isinstance(value, str):
+            return value
+        asked = self._needs.get(name)
+        spec = self._resolvables.get(name)
+        secret = (asked is not None and asked[0].secret) or (
+            spec is not None and spec.secret
+        )
+        return Secret(value) if secret else value
 
     def _count_exec_failure(self, outcome: Outcome) -> None:
         """The same action failing MAX_SAME_EXEC_FAILURES times in a row: the next

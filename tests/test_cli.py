@@ -56,6 +56,7 @@ class StubRun:
         self.actions = list(actions)
         self.finished = None
         self.reports = []
+        self.provided = {}
 
     def next_step(self, obs):
         a = self.actions.pop(0)
@@ -65,6 +66,9 @@ class StubRun:
 
     def report(self, outcome):
         self.reports.append(outcome)
+
+    def provide(self, variables):
+        self.provided.update(variables)
 
     def finish(self, status):
         if self.finished and self.finished != status:
@@ -78,9 +82,10 @@ class StubAtlas:
         self.started = None
         self.max_steps = None
 
-    def start_run(self, device_id, goal, variables, entity_vars=()):
+    def start_run(self, device_id, goal, variables, entity_vars=(), resolvables=()):
         self.started = (device_id, goal, dict(variables))
         self.entity_vars = list(entity_vars)
+        self.resolvables = list(resolvables)
         return self.run
 
 
@@ -645,3 +650,108 @@ def test_run_passes_entity_vars(stubs):
     r = invoke("--var", "m=hi", "--var", "c=Paul", "--entity", "c")
     assert r.exit_code == 0, r.output
     assert atlas.entity_vars == ["c"]
+
+
+# ---- task 17: --ask / --resolvable ---------------------------------------------------
+
+
+def _need(**kw):
+    from adb_atlas.contract import MissingVariable
+
+    return act("need_variable", missing=MissingVariable(**kw))
+
+
+def test_ask_prompts_and_provides_text(stubs):
+    _, run, driver = stubs([_need(name="lieu", description="où ?"), act("done")])
+    r = runner.invoke(
+        app, ["run", "--device", "S", "--goal", "G", "--ask"], input="Paris\n"
+    )
+    assert r.exit_code == 0, r.output
+    assert run.provided == {"lieu": "Paris"} and run.finished == "done"
+    assert "où ?" in r.output
+    assert driver.executed == []  # need_variable is never executed
+
+
+def test_ask_hides_secret_and_never_echoes_it(stubs):
+    code = "482913"
+    _, run, _ = stubs(
+        [
+            _need(name="otp_email", description="code du mail", kind="otp_email"),
+            act("type_text", text=code),
+            act("done"),
+        ]
+    )
+    r = runner.invoke(
+        app,
+        ["run", "--device", "S", "--goal", "G", "--ask", "--verbose"],
+        input=code + "\n",
+    )
+    assert r.exit_code == 0, r.output
+    value = run.provided["otp_email"]
+    assert isinstance(value, Secret) and value.reveal() == code
+    assert code not in r.output
+
+
+def test_ask_choice_shows_numbered_options(stubs):
+    _, run, _ = stubs(
+        [
+            _need(
+                name="compte",
+                description="quel compte ?",
+                kind="choice",
+                options=["Perso", "Pro"],
+            ),
+            act("done"),
+        ]
+    )
+    r = runner.invoke(
+        app, ["run", "--device", "S", "--goal", "G", "--ask"], input="2\n"
+    )
+    assert r.exit_code == 0, r.output
+    assert "1) Perso" in r.output and "2) Pro" in r.output
+    assert run.provided == {"compte": "Pro"}
+
+
+def test_ask_file_kind_gives_a_file(stubs, tmp_path):
+    photo = tmp_path / "p.jpg"
+    photo.write_bytes(b"x")
+    _, run, _ = stubs(
+        [_need(name="photo", description="photo", kind="file"), act("done")]
+    )
+    r = runner.invoke(
+        app, ["run", "--device", "S", "--goal", "G", "--ask"], input=f"{photo}\n"
+    )
+    assert r.exit_code == 0, r.output
+    assert run.provided == {"photo": File(path=str(photo))}
+
+
+def test_ask_without_input_aborts_with_2(stubs):
+    _, run, _ = stubs([_need(name="lieu", description="où ?")])
+    r = runner.invoke(app, ["run", "--device", "S", "--goal", "G", "--ask"], input="")
+    assert r.exit_code == 2 and run.finished == "aborted"
+
+
+def test_resolvable_option_parsed(stubs):
+    from adb_atlas.contract import ResolvableSpec
+
+    atlas, _, _ = stubs([act("done")])
+    r = invoke(
+        "--resolvable",
+        "otp_email:otp_email:code reçu: par mail",
+        "--resolvable",
+        "pwd:password",
+    )
+    assert r.exit_code == 0, r.output
+    assert atlas.resolvables == [
+        ResolvableSpec(
+            name="otp_email", kind="otp_email", description="code reçu: par mail"
+        ),
+        ResolvableSpec(name="pwd", kind="password"),
+    ]
+
+
+@pytest.mark.parametrize("raw", ["justname", "x:pigeon", ":text"])
+def test_bad_resolvable_exits_2(stubs, raw):
+    stubs([act("done")])
+    r = invoke("--resolvable", raw)
+    assert r.exit_code == 2

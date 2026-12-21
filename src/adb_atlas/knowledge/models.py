@@ -156,6 +156,8 @@ class Run(Base):
         DateTime(timezone=True), default=utcnow, onupdate=utcnow, index=True
     )
     finished_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    # per-run inactivity timeout in seconds (None: AtlasConfig.run_timeout)
+    timeout_s: Mapped[int | None] = mapped_column(Integer)
 
 
 class RunStep(Base):

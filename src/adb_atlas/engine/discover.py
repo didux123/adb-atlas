@@ -14,7 +14,12 @@ from adb_atlas.ai.schema import (
     NavigatorRequest,
     NavigatorResponse,
 )
-from adb_atlas.contract import Action, VariableValue
+from adb_atlas.contract import (
+    Action,
+    MissingVariable,
+    ResolvableSpec,
+    VariableValue,
+)
 from adb_atlas.engine import ai_log, serve
 from adb_atlas.engine.state import Ledger, ObsContext, Recipe, Resume
 from adb_atlas.instance import (
@@ -25,6 +30,7 @@ from adb_atlas.instance import (
 )
 from adb_atlas.knowledge.store import AtlasStore, PolicyRecord, ScreenRecord
 from adb_atlas.recipe import RecipeStep
+from adb_atlas.templates import placeholders
 
 if TYPE_CHECKING:
     from adb_atlas.atlas import AtlasConfig
@@ -73,6 +79,8 @@ class Discovery:
     _failed_pairs: set[tuple[int, int]]
     _suspended: Recipe | None
     _entity_vars: tuple[str, ...]
+    _resolvables: dict[str, ResolvableSpec]
+    _needs: dict[str, tuple[MissingVariable, str | None]]
     _touched: set[int]
     _steps: int
     id: str
@@ -186,7 +194,21 @@ class Discovery:
         converted = serve.convert_response(resp, ctx, self._variables)
         if isinstance(converted, str):
             return _Retry(converted, f"invalid AI response: {converted}")
+        self._attach_needs(converted[0], ctx)
         return resp, *converted
+
+    def _attach_needs(self, steps: list[RecipeStep], ctx: ObsContext) -> None:
+        """Stable names (task 17): a type_text of an input asked on this screen by
+        need_variable keeps what was asked, so a replay lacking it asks the
+        caller again with the same name/kind/secret, without the AI."""
+        for step in steps:
+            if step.type != "type_text" or not step.text_template:
+                continue
+            for name in placeholders(step.text_template):
+                asked = self._needs.get(name)
+                if asked is not None and asked[1] == ctx.ident:
+                    step.need = asked[0]
+                    break
 
     def _log_ai_call(
         self,
@@ -418,4 +440,9 @@ class Discovery:
             installed_apps_omitted=apps[1],
             query_result=answer,
             entity_vars=list(self._entity_vars),
+            resolvables=[
+                spec
+                for name, spec in self._resolvables.items()
+                if name not in self._variables
+            ],
         )

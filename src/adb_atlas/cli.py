@@ -8,10 +8,20 @@ import time
 from pathlib import Path
 from typing import Annotated, Any
 
+import click
 import typer
+from pydantic import ValidationError
 
 from adb_atlas.atlas import Atlas, AtlasConfig
-from adb_atlas.contract import Action, File, Observation, Secret, VariableValue
+from adb_atlas.contract import (
+    Action,
+    File,
+    MissingVariable,
+    Observation,
+    ResolvableSpec,
+    Secret,
+    VariableValue,
+)
 from adb_atlas.engine.run import RunFinishedError
 from adb_atlas.knowledge.store import upgrade
 
@@ -62,6 +72,29 @@ def parse_vars(variables: list[str], secrets: list[str]) -> dict[str, VariableVa
     for raw in secrets:
         key, value = _split(raw, "--secret")
         out[key] = Secret(value)
+    return out
+
+
+def parse_resolvables(raw: list[str]) -> list[ResolvableSpec]:
+    """`name:kind[:description]` (the description may itself contain ':')."""
+    out: list[ResolvableSpec] = []
+    for item in raw:
+        name, sep, rest = item.partition(":")
+        kind, _, description = rest.partition(":")
+        if not sep or not name or not kind:
+            raise typer.BadParameter(
+                f"{item!r}: expected name:kind[:description]",
+                param_hint="--resolvable",
+            )
+        try:
+            out.append(
+                ResolvableSpec(name=name, kind=kind, description=description.strip())
+            )
+        except ValidationError as exc:
+            reason = exc.errors()[0]["msg"]
+            raise typer.BadParameter(
+                f"{item!r}: {reason}", param_hint="--resolvable"
+            ) from None
     return out
 
 
@@ -131,23 +164,73 @@ def run(
             "repeatable",
         ),
     ] = None,
+    resolvable: Annotated[
+        list[str] | None,
+        typer.Option(
+            "--resolvable",
+            help="name:kind[:description] of an input you can give on request "
+            "(kind: text, otp_email, otp_sms, password, choice, file); repeatable",
+        ),
+    ] = None,
+    ask: Annotated[
+        bool,
+        typer.Option(
+            "--ask",
+            help="On a missing variable, prompt for it here (secrets hidden) "
+            "instead of stopping with exit code 2",
+        ),
+    ] = False,
 ) -> None:
     """Drive the phone until Atlas says the goal is reached."""
     variables = parse_vars(var or [], secret or [])
+    resolvables = parse_resolvables(resolvable or [])
     atlas = make_atlas(max_steps)
     driver = make_driver(device)
     try:
-        run_ = atlas.start_run(device, goal, variables, entity_vars=entity or [])
+        run_ = atlas.start_run(
+            device,
+            goal,
+            variables,
+            entity_vars=entity or [],
+            resolvables=resolvables,
+        )
     except ValueError as exc:
-        raise typer.BadParameter(str(exc), param_hint="--entity") from None
+        raise typer.BadParameter(str(exc)) from None
     launch = (
         Action(type="launch_app", package=app_package, source="atlas")
         if app_package
         else None
     )
-    code = _drive(run_, driver, variables, verbose, launch)
+    code = _drive(run_, driver, variables, verbose, launch, ask=ask)
     if code:
         raise typer.Exit(code)
+
+
+def _ask_value(missing: MissingVariable) -> VariableValue | None:
+    """Prompt for a missing variable; None if the user gave nothing (EOF, Ctrl-D).
+    A secret is read hidden and never echoed."""
+    if missing.kind == "choice" and missing.options:
+        for i, option in enumerate(missing.options, 1):
+            typer.echo(f"  {i}) {option}")
+    label = f"{missing.name} ({missing.kind})"
+    if missing.description:
+        label += f" — {missing.description}"
+    try:
+        raw: str = typer.prompt(label, hide_input=missing.secret)
+    except (typer.Abort, click.exceptions.Abort):  # EOF / Ctrl-D
+        return None
+    if missing.secret:
+        return Secret(raw)
+    if missing.kind == "choice" and missing.options:
+        if raw.strip().isdigit() and 1 <= int(raw) <= len(missing.options):
+            return missing.options[int(raw) - 1]
+        return raw
+    if missing.kind == "file":
+        if not Path(raw).is_file():
+            typer.echo(f"file not found: {raw}", err=True)
+            return None
+        return File(path=raw)
+    return raw
 
 
 def _drive(
@@ -156,6 +239,8 @@ def _drive(
     variables: dict[str, VariableValue],
     verbose: bool,
     launch: Action | None = None,
+    *,
+    ask: bool = False,
 ) -> int:
     """Observe → next_step → execute until done/failed; returns the exit code.
 
@@ -184,8 +269,15 @@ def _drive(
                 code = 1
                 break
             if action.type == "need_variable":
-                name = action.missing.name if action.missing else "?"
-                desc = action.missing.description if action.missing else ""
+                missing = action.missing
+                value = _ask_value(missing) if ask and missing is not None else None
+                if value is not None:
+                    assert missing is not None
+                    variables[missing.name] = value  # redacted from now on
+                    run_.provide({missing.name: value})
+                    continue
+                name = missing.name if missing else "?"
+                desc = missing.description if missing else ""
                 typer.echo(f"missing variable: {name} {desc}".rstrip(), err=True)
                 run_.finish("aborted")
                 code = 2

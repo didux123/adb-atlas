@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import math
 import os
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
@@ -10,7 +11,7 @@ from typing import Any
 
 from adb_atlas.ai.navigator import LiteLLMNavigator
 from adb_atlas.ai.schema import Navigator
-from adb_atlas.contract import DeviceInfo, VariableValue
+from adb_atlas.contract import DeviceInfo, ResolvableSpec, VariableValue
 from adb_atlas.engine.navigate import NavigationRun, navigation_goal
 from adb_atlas.engine.run import Run
 from adb_atlas.engine.serve import mask_variables
@@ -77,11 +78,19 @@ class Atlas:
         goal: str,
         variables: Mapping[str, VariableValue],
         entity_vars: Sequence[str] = (),
+        resolvables: Sequence[ResolvableSpec] = (),
+        timeout: timedelta | None = None,
     ) -> Run:
         """Start a run. `entity_vars`: names of the variables that identify an
         entity (a contact, a user, a profile...): the AI is told that screens
         showing one specific entity must be declared instance-specific, and they
-        feed the automatic detection. Each must be one of `variables`."""
+        feed the automatic detection. Each must be one of `variables`.
+
+        `resolvables`: inputs the caller knows how to supply on request (an email
+        or SMS code, a password...): the AI reuses their names in need_variable,
+        so the caller can route each to its own resolver, then `run.provide()`.
+        `timeout`: this run's inactivity timeout (default `config.run_timeout`),
+        e.g. longer when waiting for an email."""
         if not goal.strip():
             raise ValueError("goal must not be empty")
         if isinstance(entity_vars, str):
@@ -89,9 +98,17 @@ class Atlas:
         unknown = [name for name in entity_vars if name not in variables]
         if unknown:
             raise ValueError(f"entity_vars not in variables: {', '.join(unknown)}")
+        names = [spec.name for spec in resolvables]
+        if len(names) != len(set(names)):
+            raise ValueError("duplicate resolvable names")
+        if timeout is not None and timeout <= timedelta(0):
+            raise ValueError("timeout must be positive")
+        timeout_s = None if timeout is None else math.ceil(timeout.total_seconds())
         navigator = self.navigator  # fails before a run row is created
         self.store.expire_stale_runs(self.config.run_timeout)
-        run_id = self.store.create_run(device_id, goal, mask_variables(variables))
+        run_id = self.store.create_run(
+            device_id, goal, mask_variables(variables), timeout_s=timeout_s
+        )
         return Run(
             run_id=run_id,
             device_id=device_id,
@@ -101,6 +118,7 @@ class Atlas:
             store=self.store,
             navigator=navigator,
             entity_vars=entity_vars,
+            resolvables=resolvables,
         )
 
     # ---- device profile (spec §5.10) ------------------------------------------------

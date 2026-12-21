@@ -4,7 +4,7 @@ from typing import Annotated, Any, Literal, Protocol
 
 from pydantic import BaseModel, Field, field_validator, model_validator
 
-from adb_atlas.contract import MissingVariable, QueryKind
+from adb_atlas.contract import MissingVariable, QueryKind, ResolvableSpec
 
 
 class VariableInfo(BaseModel):
@@ -34,6 +34,8 @@ class NavigatorRequest(BaseModel):
     query_result: dict[str, Any] | None = None  # answer to the previous `query`
     # variables identifying an entity (contact, user, profile...), per the caller
     entity_vars: list[str] = []
+    # inputs the caller can supply on request (need_variable), not given yet
+    resolvables: list[ResolvableSpec] = []
 
 
 AiActionType = Literal[
