@@ -197,6 +197,7 @@ class NavigationRun:
         # home navigation (task 19): exactly one cold launch_app, first
         self._home_package = home_package
         self._cold_launched = False
+        self._unknown_waited = False  # one wait on an unknown screen (splash)
 
     # ---- public API ------------------------------------------------------------------
 
@@ -306,7 +307,8 @@ class NavigationRun:
         """Home = cold start (task 19): the first action force-stops and restarts
         the app, which then opens on its main screen. Known global obstacles
         (startup popups, permission dialogs of any package) are then dismissed
-        by their recipes; any other screen of the app, known or not, is home.
+        by their recipes; any other screen of the app, known or not, is home. An
+        unknown one gets ONE wait first (a splash, a delayed popup), then is home.
         Still another app, or an obstacle with nothing to serve, for
         `loop_threshold` observations: failed "home not reached"."""
         current = ctx if isinstance(ctx, ObsContext) else None
@@ -320,6 +322,10 @@ class NavigationRun:
         screen = ctx.screen
         obstacle = screen is not None and screen.is_obstacle
         if not obstacle and ctx.obs.package == package:
+            if screen is None and not self._unknown_waited:
+                self._unknown_waited = True
+                wait = Action(type="wait", source="atlas", reason="unknown screen")
+                return self._emit(wait, ctx)
             name = screen.name if screen is not None else package
             return self._terminal("done", f"home: {name}", ctx)
         if self._streak >= self._config.loop_threshold:

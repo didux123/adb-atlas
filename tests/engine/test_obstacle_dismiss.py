@@ -196,3 +196,88 @@ def test_prompt_says_obstacle_actions_only_dismiss():
     text = system_prompt()
     assert "only dismiss" in text and "at most 2" in text
     assert "no longer shown" in text
+
+
+# ---- follow-up: global repair serve-once, no global on goal screens -------------
+
+
+def test_repair_of_global_recipe_never_stores_even_an_obstacle_answer(
+    atlas_factory, store
+):
+    """The YouTube sequence, the repair answer claiming an obstacle: a tap on
+    "Rechercher" is a valid dismissal shape, still never stored."""
+    nav = FakeNavigator(
+        [
+            resp("Invite historique", [ai_tap(LATER)], is_obstacle=True),
+            resp("Invite historique", [ai_tap(SEARCH)], is_obstacle=True),
+        ]
+    )
+    run = atlas_factory(nav).start_run("d", GOAL, {})
+    first = run.next_step(popup())
+    run.report(Outcome(ok=True))
+    policy = global_policy(store, first.screen_id)
+    a = run.next_step(gone())
+    assert nav.requests[-1].hint == "selector not found"
+    assert a.type == "tap" and a.target.selector.text == "Rechercher"
+    after = global_policy(store, first.screen_id)
+    assert after.id == policy.id and selector_texts(after) == [["Plus tard"]]
+    detail = store.screen_detail(first.screen_id)["policies"]
+    assert [(p["scope"], p["active"]) for p in detail] == [("global", True)]
+
+
+def test_obstacle_answer_with_goal_reached_is_goal_scope(atlas_factory, store):
+    nav = FakeNavigator(
+        [resp("Invite", [ai_tap(LATER)], is_obstacle=True, goal_reached=True)]
+    )
+    run = atlas_factory(nav).start_run("d", GOAL, {})
+    a = run.next_step(popup())
+    detail = store.screen_detail(a.screen_id)["policies"]
+    assert [p["scope"] for p in detail] == ["goal"]
+    assert store.ai_calls(run.id)[-1]["error"]
+
+
+def test_known_non_obstacle_screen_never_gets_a_global_policy(atlas_factory, store):
+    """A confirmation dialog first learned as a goal screen, later called an
+    obstacle by the AI: still goal scope."""
+    nav = FakeNavigator(
+        [
+            resp("Confirmer", [ai_tap(LATER)]),
+            resp("Confirmer", [ai_tap(LATER)], is_obstacle=True),
+        ]
+    )
+    atlas = atlas_factory(nav)
+    r1 = atlas.start_run("d", "But A", {})
+    sid = r1.next_step(popup()).screen_id
+    r1.finish("aborted")
+    r2 = atlas.start_run("d", "But B", {})
+    assert r2.next_step(popup()).source == "ai"
+    assert store.get_screen(sid).is_obstacle is False
+    detail = store.screen_detail(sid)["policies"]
+    assert {p["scope"] for p in detail} == {"goal"}
+    assert global_policy(store, sid) is None
+
+
+def test_known_obstacle_screen_still_gets_its_global_policy(atlas_factory, store):
+    nav = FakeNavigator(
+        [
+            resp("Invite", [ai_tap(LATER)], is_obstacle=True),
+            resp("Invite", [ai_tap(LATER)], is_obstacle=True),
+        ]
+    )
+    atlas = atlas_factory(nav)
+    r1 = atlas.start_run("d", "A", {})
+    sid = r1.next_step(popup()).screen_id
+    r1.finish("failed")  # unproven: the next run asks again
+    r2 = atlas.start_run("d", "B", {})
+    assert r2.next_step(popup()).source == "ai" and len(nav.requests) == 2
+    assert global_policy(store, sid) is not None
+
+
+def test_prompt_says_confirmation_dialogs_are_never_obstacles():
+    from adb_atlas.ai.prompt import system_prompt
+
+    text = system_prompt()
+    assert (
+        "a dialog that confirms or completes an action (send, delete, pay, buy, "
+        "confirm, publish) is never an obstacle" in " ".join(text.lower().split())
+    )

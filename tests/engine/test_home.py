@@ -171,11 +171,13 @@ def test_navigate_home_from_conversation_cold_starts_then_done(store):
     assert a.type == "launch_app" and a.package == PKG and a.cold is True
     assert a.source == "atlas"
     nr.report(Outcome(ok=True))
+    assert nr.next_step(o("LIST")).type == "wait"  # unknown: maybe a splash
+    nr.report(Outcome(ok=True))
     done = nr.next_step(o("LIST"))  # unknown screen of the app: done
     assert done.type == "done" and nr.status == "done"
     assert nav.requests == []
     steps = store.run_steps(nr.id)
-    assert [s["action"]["type"] for s in steps] == ["launch_app", "done"]
+    assert [s["action"]["type"] for s in steps] == ["launch_app", "wait", "done"]
     assert steps[0]["action"]["cold"] is True  # masked action keeps it
     row = next(r for r in store.recent_runs() if r["id"] == nr.id)
     assert row["goal"] == f"navigate:home:{PKG}" and row["status"] == "done"
@@ -185,6 +187,8 @@ def test_navigate_home_needs_no_known_screen(store):
     atlas, nav = nav_atlas(store)
     nr = atlas.navigate_home("d", "com.none")  # never seen: no error
     assert nr.next_step(o("LIST", package="com.other")).cold is True
+    nr.report(Outcome(ok=True))
+    assert nr.next_step(o("LIST", package="com.none")).type == "wait"
     nr.report(Outcome(ok=True))
     assert nr.next_step(o("LIST", package="com.none")).type == "done"
     assert nav.requests == []
@@ -196,6 +200,8 @@ def test_navigate_home_from_another_app(store):
     nr = atlas.navigate_home("d", PKG)
     a = nr.next_step(o("POPUP", package="com.other"))
     assert a.type == "launch_app" and a.cold is True and a.package == PKG
+    nr.report(Outcome(ok=True))
+    assert nr.next_step(o("CONV")).type == "wait"  # unknown: one wait
     nr.report(Outcome(ok=True))
     assert nr.next_step(o("CONV")).type == "done"  # any non-obstacle app screen
 
@@ -214,6 +220,7 @@ def test_navigate_home_always_cold_starts_first(store):
 
 
 def test_navigate_home_dismisses_startup_popup_then_done(store):
+    register(store, "LIST")
     pop = register(store, "POPUP", obstacle=True)
     dismiss_policy(store, pop)
     atlas, nav = nav_atlas(store)
@@ -229,6 +236,7 @@ def test_navigate_home_dismisses_startup_popup_then_done(store):
 
 
 def test_navigate_home_dismisses_other_package_obstacle_after_cold_start(store):
+    register(store, "LIST")
     pop = register(store, "POPUP", package="com.android.permission", obstacle=True)
     dismiss_policy(store, pop)
     atlas, _ = nav_atlas(store)
@@ -280,6 +288,54 @@ def test_navigate_home_never_serves_a_non_dismissal_obstacle_recipe(store):
     nr.next_step(o("CONV"))
     nr.report(Outcome(ok=True))
     assert nr.next_step(o("POPUP")).type == "wait"
+
+
+def test_navigate_home_unknown_screen_waits_once_then_done(store):
+    """A splash or a delayed popup may follow the cold start: one wait first."""
+    pop = register(store, "POPUP", obstacle=True)
+    dismiss_policy(store, pop)
+    atlas, _ = nav_atlas(store)
+    nr = atlas.navigate_home("d", PKG)
+    nr.next_step(o("CONV"))
+    nr.report(Outcome(ok=True))
+    w = nr.next_step(o("LIST"))  # unknown: maybe a splash
+    assert w.type == "wait"
+    nr.report(Outcome(ok=True))
+    assert nr.next_step(o("POPUP")).type == "back"  # the delayed popup
+    nr.report(Outcome(ok=True))
+    assert nr.next_step(o("LIST")).type == "done"  # waited once already
+    assert types(store, nr.id) == ["launch_app", "wait", "back", "done"]
+
+    nr2 = atlas.navigate_home("d", PKG)
+    nr2.next_step(o("CONV"))
+    nr2.report(Outcome(ok=True))
+    assert nr2.next_step(o("LIST")).type == "wait"
+    nr2.report(Outcome(ok=True))
+    assert nr2.next_step(o("LIST")).type == "done"
+
+
+def test_navigate_home_known_screen_is_done_at_once(store):
+    register(store, "LIST")
+    atlas, _ = nav_atlas(store)
+    nr = atlas.navigate_home("d", PKG)
+    nr.next_step(o("CONV"))
+    nr.report(Outcome(ok=True))
+    assert nr.next_step(o("LIST")).type == "done"
+
+
+def test_navigate_home_loading_after_cold_launch_waits_bounded(store):
+    from helpers import obs_raw
+
+    atlas, _ = nav_atlas(store, max_steps=4)
+    nr = atlas.navigate_home("d", PKG)
+    assert nr.next_step(obs_raw("loading.xml", package=PKG)).type == "launch_app"
+    nr.report(Outcome(ok=True))
+    for name in ("loading.xml", "broken_empty.txt", "loading.xml"):
+        a = nr.next_step(obs_raw(name, package=PKG))
+        assert a.type == "wait"
+        nr.report(Outcome(ok=True))
+    failed = nr.next_step(obs_raw("loading.xml", package=PKG))
+    assert failed.type == "failed" and failed.reason == "max_steps"
 
 
 def test_plain_navigate_never_cold_launches(store):

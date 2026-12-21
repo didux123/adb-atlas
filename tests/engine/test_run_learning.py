@@ -60,7 +60,9 @@ def test_repair_answered_with_rel_point_replaces_policy(atlas_factory, store):
     assert policies[1]["recipe"][0]["rel_point"] == [0.5, 0.2]
 
 
-def test_repair_answered_with_obstacle_saves_global_policy(atlas_factory, store):
+def test_obstacle_answer_on_known_goal_screen_is_goal_scope(atlas_factory, store):
+    """Task 19: a known non-obstacle screen never gets a global policy: an
+    "obstacle" answer there is a goal answer."""
     icon = idx_of("messages_list_3.xml", rid="conversation_icon")
     nav = FakeNavigator(
         [
@@ -73,10 +75,31 @@ def test_repair_answered_with_obstacle_saves_global_policy(atlas_factory, store)
     run = atlas.start_run("d", "Ouvrir {contact}", {"contact": "Zoé"})
     a = run.next_step(obs("messages_list_3.xml"))
     assert a.source == "ai" and a.target.selector.resource_id.endswith("icon")
-    goal_policy, global_policy = _policies(store, screen_id)
-    assert goal_policy["scope"] == "goal" and goal_policy["active"] is True
+    policies = _policies(store, screen_id)
+    assert {p["scope"] for p in policies} == {"goal"}  # no global policy
+    assert store.get_screen(screen_id).is_obstacle is False
+
+
+def test_repair_with_rejected_obstacle_claim_never_rewrites_goal_recipe(
+    atlas_factory, store
+):
+    icon = idx_of("messages_list_3.xml", rid="conversation_icon")
+    nav = FakeNavigator(
+        [
+            resp("Liste", actions=[ai_tap(PAUL)]),
+            resp("Bannière", actions=[ai_tap(icon)], is_obstacle=True),
+        ]
+    )
+    atlas = atlas_factory(nav)
+    screen_id = _learn_row_policy(atlas)
+    store.confirm_policies([store.get_policy("Ouvrir {contact}", screen_id).id])
+    run = atlas.start_run("d", "Ouvrir {contact}", {"contact": "Zoé"})
+    a = run.next_step(obs("messages_list_3.xml"))
+    assert nav.requests[-1].hint == "selector not found"
+    assert a.source == "ai" and a.target.selector.resource_id.endswith("icon")
+    (goal_policy,) = _policies(store, screen_id)  # served once, nothing stored
+    assert goal_policy["active"] is True
     assert len(goal_policy["recipe"][0]["selectors"]) == 1  # untouched
-    assert global_policy["scope"] == "global" and global_policy["goal"] is None
 
 
 def test_merge_reports_the_fresh_selector(atlas_factory, store):

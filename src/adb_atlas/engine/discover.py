@@ -46,15 +46,26 @@ ALREADY_SERVED_HINT = (
 )
 NOT_DISMISSAL = (
     "is_obstacle ignored: not a dismissal (only tap/long_press/back/wait, "
-    f"at most {serve.MAX_DISMISS_STEPS} steps): goal scope"
+    f"at most {serve.MAX_DISMISS_STEPS} steps, no goal_reached, on a screen "
+    "stored as an obstacle or new): goal scope"
 )
 
 
-def is_dismissal(resp: NavigatorResponse, steps: list[RecipeStep]) -> bool:
+def is_dismissal(
+    resp: NavigatorResponse, steps: list[RecipeStep], ctx: ObsContext
+) -> bool:
     """An answer learned as a global obstacle recipe (task 19): the AI says
-    obstacle AND its steps only dismiss. Otherwise it is a goal answer, even on a
-    screen stored as an obstacle (that flag is kept as the AI first described it)."""
-    return resp.is_obstacle and serve.dismissal_only(steps)
+    obstacle, not goal_reached, its steps only dismiss, and the screen is stored
+    as an obstacle or new (described now: stored with the AI's is_obstacle).
+    A known non-obstacle screen never gets a global policy. Otherwise it is a
+    goal answer (the screen's stored is_obstacle is kept as it is)."""
+    screen_obstacle = ctx.screen is None or ctx.screen.is_obstacle
+    return (
+        resp.is_obstacle
+        and not resp.goal_reached
+        and screen_obstacle
+        and serve.dismissal_only(steps)
+    )
 
 
 @dataclass
@@ -181,7 +192,7 @@ class Discovery:
                 continue
             note = None  # an obstacle answer downgraded to goal scope is logged
             if not isinstance(verdict, Action) and resp.is_obstacle:
-                note = None if is_dismissal(resp, verdict[1]) else NOT_DISMISSAL
+                note = None if is_dismissal(resp, verdict[1], ctx) else NOT_DISMISSAL
             self._log_ai_call(req, resp, "ok", note, step_idx, started)
             return verdict
         return self._terminal("failed", "atlas", failure, ctx)
@@ -338,7 +349,7 @@ class Discovery:
         served for this visit only, never stored over the policy. `serve_only`
         (R1): never stored either.
         """
-        scope = "global" if is_dismissal(resp, steps) else "goal"
+        scope = "global" if is_dismissal(resp, steps, ctx) else "goal"
         # completes_goal is learned only once the resulting screen proves it
         claims = resp.goal_reached and scope == "goal"  # obstacles never complete
         existing: PolicyRecord | None = None
@@ -397,14 +408,18 @@ class Discovery:
             return out
         resp, steps, fresh = out
         screen = self._known_screen(ctx, resp)
-        obstacle = is_dismissal(resp, steps)
-        if recipe.scope == "global" and not obstacle:
-            # task 19: a goal answer on an obstacle screen (e.g. the dialog is
-            # gone but the screen still matches its fingerprint) is served for
-            # this visit only: never merged into, nor stored as, the global
-            # recipe (it would replay a goal action for every goal)
+        if recipe.scope == "global" or (
+            resp.is_obstacle and not is_dismissal(resp, steps, ctx)
+        ):
+            # task 19: repairing a global recipe (e.g. the dialog is gone but the
+            # screen still matches its fingerprint) serves ANY answer once and
+            # never stores it: a goal action would be replayed for every goal.
+            # The failing obstacle loses its proven status; a later first visit
+            # learns a fresh dismissal. Likewise an obstacle claim Atlas does
+            # not accept as global never rewrites the goal recipe being repaired.
             self._start_ai_recipe(ctx, screen.id, resp, steps, serve_only=True)
             return self._serve(ctx, fresh)
+        obstacle = resp.is_obstacle  # accepted as a global dismissal here
         offset = (
             None
             if obstacle  # an obstacle never merges into the goal policy
@@ -464,7 +479,7 @@ class Discovery:
             return out
         resp, steps, fresh = out
         screen = self._known_screen(ctx, resp)
-        if is_dismissal(resp, steps):
+        if is_dismissal(resp, steps, ctx):
             self._start_ai_recipe(ctx, screen.id, resp, steps)
             return self._serve(ctx, fresh)
         offset = len(recipe.steps)

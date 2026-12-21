@@ -38,7 +38,8 @@ with its template (e.g. {{otp_email}}).
 - Set "is_obstacle" to true for popups, ads or permission dialogs unrelated to the \
 goal; the actions then only dismiss them (e.g. tap Close / Not now): at most 2 \
 tap, long_press, back or wait actions. If the popup is no longer shown, set \
-"is_obstacle" to false and act for the goal.
+"is_obstacle" to false and act for the goal. A dialog that confirms or \
+completes an action (send, delete, pay, buy, confirm, publish) is never an obstacle.
 - Set "is_loading" to true for transient screens (spinner, splash); use a single "wait" action.
 - Set "goal_reached" to true when the goal is accomplished once your actions are done, \
 or already accomplished on this screen. If the goal cannot be achieved, set \
