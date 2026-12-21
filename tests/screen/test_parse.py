@@ -196,3 +196,28 @@ def test_error_noise_before_valid_xml_is_parsed():
         "game_sparse.xml"
     )
     assert len(list(iter_nodes(parse_dump(xml)))) == 2
+
+
+# ---- I3: an empty field showing its hint as text (Android 8+) ----------------------
+
+
+def test_hint_attribute_is_parsed_and_text_equal_to_hint_is_empty():
+    hint = parse_dump(load("conversation_hint.xml"))
+    edit = next(n for n in iter_nodes(hint) if n.editable)
+    assert edit.hint == "Text message" and edit.text == "Text message"
+    empty = parse_dump(load("conversation_empty.xml"))
+    assert local_state(hint) == local_state(empty)
+
+
+def test_field_texts_changes_with_typed_text_only():
+    from adb_atlas.screen.parse import field_texts
+
+    xml = load("conversation_hint.xml").replace(' hint="Text message"', "")
+    before = parse_dump(xml)
+    after = parse_dump(xml.replace('text="Text message"', 'text="ab"'))
+    assert local_state(before) == local_state(after)  # no hint: both look "filled"
+    assert field_texts(before) != field_texts(after)
+    other_list = load("conversation_hint.xml").replace("On se voit demain ?", "Hop")
+    assert field_texts(parse_dump(other_list)) == field_texts(
+        parse_dump(load("conversation_hint.xml"))
+    )

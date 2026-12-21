@@ -42,16 +42,19 @@ def templatize(text: str, variables: Mapping[str, VariableValue]) -> str:
     tv = _text_vars(variables)
     if not tv:
         return text
-    by_value: dict[str, str] = {}
-    for name, value in tv.items():
-        by_value.setdefault(value.casefold(), name)
+    # longest value first, as in the pattern; first name wins for equal values
+    ordered = sorted(tv.items(), key=lambda item: len(item[1]), reverse=True)
     pattern = _pattern(list(tv.values()))
 
     def sub(m: re.Match[str]) -> str:
         token = m.group(0)
         if _PLACEHOLDER.fullmatch(token):
             return token
-        return "{" + by_value[token.casefold()] + "}"
+        # same case rules as the pattern (casefold() disagrees on İ/ı): never raises
+        for name, value in ordered:
+            if re.fullmatch(re.escape(value), token, re.IGNORECASE):
+                return "{" + name + "}"
+        return token
 
     return pattern.sub(sub, text)
 

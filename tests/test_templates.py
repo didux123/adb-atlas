@@ -46,3 +46,31 @@ def test_literal_leaks_reports_secrets():
 def test_templatize_preserves_existing_placeholders():
     assert templatize("{name} ok", {"n": "name"}) == "{name} ok"
     assert templatize("name ok", {"n": "name"}) == "{n} ok"
+
+
+# ---- I2: case rules of the pattern and of the lookup agree (never raises) ----------
+
+
+@pytest.mark.parametrize(
+    ("text", "value"),
+    [
+        ("İstanbul", "istanbul"),
+        ("istanbul", "İstanbul"),
+        ("ISTANBUL", "ıstanbul"),
+        ("ıstanbul", "ISTANBUL"),
+        ("STRASSE", "straße"),
+        ("straße", "STRASSE"),
+        ("Straße", "STRASSE"),
+    ],
+)
+def test_templatize_never_raises_on_special_casefolds(text, value):
+    out = templatize(f"Vers {text}", {"c": value})
+    leaks = literal_leaks(f"Vers {text}", {"c": value})
+    # literal_leaks agrees with templatize: replaced exactly when reported
+    assert (out == "Vers {c}") == (leaks == ["c"])
+    assert out in ("Vers {c}", f"Vers {text}")
+
+
+def test_templatize_dotted_i_matches_like_the_pattern():
+    assert templatize("İstanbul", {"c": "istanbul"}) == "{c}"
+    assert templatize("istanbul", {"c": "İstanbul"}) == "{c}"

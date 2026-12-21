@@ -4,7 +4,7 @@ import re
 from collections.abc import Mapping
 
 from adb_atlas.contract import Selector, VariableValue
-from adb_atlas.screen.parse import UiNode, iter_nodes
+from adb_atlas.screen.parse import UiNode, iter_nodes, shows_hint
 from adb_atlas.templates import render, templatize
 
 _TEMPLATE = re.compile(r"\{\w+\}")
@@ -38,7 +38,9 @@ def build_selector(
     return Selector(
         resource_id=node.resource_id or None,
         structural_path=structural_path(node),
-        text=templatize(node.text, variables) if node.text else None,
+        text=templatize(node.text, variables)
+        if node.text and not shows_hint(node)
+        else None,
         content_desc=templatize(node.content_desc, variables)
         if node.content_desc
         else None,
@@ -66,6 +68,12 @@ def _text_matches(node: UiNode, text: str | None, desc: str | None) -> bool:
     return desc is None or _norm(node.content_desc) == _norm(desc)
 
 
+def _label_matches(node: UiNode, text: str | None, desc: str | None) -> bool:
+    """Same-locale check: an editable field's text is content (typed text or its
+    hint), never a label, so only its description is compared."""
+    return _text_matches(node, None if node.editable else text, desc)
+
+
 def resolve_selector(
     sel: Selector,
     root: UiNode,
@@ -82,13 +90,20 @@ def resolve_selector(
             return None  # a templated selector without its variable designates nothing
         text = desc = None
     has_text = bool(sel.text or sel.content_desc)
-    strict = templated  # templated selectors must verify text at every stage
+    # same language: a literal text designates that row, never "the first one"
+    same_locale = bool(sel.locale) and bool(locale) and sel.locale == locale
+    if templated:  # templated selectors must verify text at every stage
+        check = _text_matches
+    elif has_text and same_locale:
+        check = _label_matches
+    else:
+        check = None
 
     # 1. resource id (language independent)
     if sel.resource_id:
         cands = [n for n in nodes if n.resource_id == sel.resource_id]
-        if strict:
-            cands = [n for n in cands if _text_matches(n, text, desc)]
+        if check is not None:
+            cands = [n for n in cands if check(n, text, desc)]
         elif len(cands) == 1:
             return cands[0]
         elif cands and has_text:
@@ -104,7 +119,7 @@ def resolve_selector(
     if sel.structural_path:
         for n in nodes:
             if structural_path(n) == sel.structural_path and (
-                not strict or _text_matches(n, text, desc)
+                check is None or check(n, text, desc)
             ):
                 return n
 

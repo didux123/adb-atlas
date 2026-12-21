@@ -1,6 +1,6 @@
 from pathlib import Path
 
-from adb_atlas.contract import Secret
+from adb_atlas.contract import Secret, Selector
 from adb_atlas.screen.parse import iter_nodes, parse_dump
 from adb_atlas.screen.selector import build_selector, resolve_selector, structural_path
 
@@ -119,8 +119,48 @@ def test_resource_id_ambiguity_falls_back_to_structural_path():
     root = parse_dump(load("messages_list_3.xml"))
     names = [n for n in iter_nodes(root) if n.resource_id.endswith("conversation_name")]
     sel = build_selector(names[1], {}, "fr-FR").model_copy(update={"text": "Inconnu"})
-    # text matches nothing: ambiguous ids; paths are identical, so first in preorder wins
-    assert resolve_selector(sel, root, {}, "fr-FR").index == names[0].index
+    # other (or unknown) language, text matches nothing: ambiguous ids; paths are
+    # identical, so first in preorder wins
+    assert resolve_selector(sel, root, {}, "en-US").index == names[0].index
+    assert resolve_selector(sel, root, {}, None).index == names[0].index
+    # same language: the literal text is checked, never "the first row"
+    assert resolve_selector(sel, root, {}, "fr-FR") is None
+
+
+# ---- I1: same-locale literal selectors are strict ----------------------------------
+
+
+def test_same_locale_literal_text_never_falls_back_to_another_row():
+    root = parse_dump(load("messages_list_3.xml"))
+    sel = Selector(
+        resource_id="com.google.android.apps.messaging:id/conversation_name",
+        text="Zoé",
+        locale="fr-FR",
+    )
+    assert resolve_selector(sel, root, {}, "fr-FR") is None  # was "Paul"
+    marie = resolve_selector(
+        sel.model_copy(update={"text": "Marie"}), root, {}, "fr-FR"
+    )
+    assert marie is not None and marie.text == "Marie"
+
+
+def test_same_locale_strict_at_structural_stage():
+    root = parse_dump(load("compose_no_ids.xml"))
+    node = next(n for n in iter_nodes(root) if n.text and not n.resource_id)
+    sel = build_selector(node, {}, "fr-FR").model_copy(update={"text": "Ailleurs"})
+    assert resolve_selector(sel, root, {}, "fr-FR") is None
+    assert resolve_selector(sel, root, {}, "de-DE") is node
+
+
+def test_same_locale_ignores_an_editable_fields_text():
+    empty = parse_dump(load("conversation_hint.xml"))
+    edit = next(n for n in iter_nodes(empty) if n.editable)
+    sel = build_selector(edit, {}, "fr-FR")
+    assert sel.text is None  # the hint shown as text is not a label
+    stale = sel.model_copy(update={"text": "Text message"})  # stored before the fix
+    filled = parse_dump(load("conversation_filled.xml"))
+    node = resolve_selector(stale, filled, {}, "fr-FR")
+    assert node is not None and node.text == "Bonjour Paul"
 
 
 def _paul_selector(root):

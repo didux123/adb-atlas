@@ -25,6 +25,7 @@ class UiNode:
     resource_id: str = ""
     text: str = ""
     content_desc: str = ""
+    hint: str = ""  # hint text, when the dump has a `hint` attribute
     package: str = ""
     bounds: tuple[int, int, int, int] = (0, 0, 0, 0)
     clickable: bool = False
@@ -63,6 +64,7 @@ def _make(el: ET.Element, parent: UiNode) -> UiNode:
         resource_id=el.get("resource-id", ""),
         text=el.get("text", ""),
         content_desc=el.get("content-desc", ""),
+        hint=el.get("hint", ""),
         package=el.get("package", ""),
         bounds=_bounds(el.get("bounds", "")),
         clickable=_flag(el, "clickable"),
@@ -137,16 +139,38 @@ def interactive_nodes(root: UiNode) -> list[UiNode]:
     return [n for n in iter_nodes(root) if _is_interactive(n)]
 
 
+def shows_hint(n: UiNode) -> bool:
+    """An empty field exposing its hint as text (Android 8+), when the hint is known."""
+    return bool(n.hint) and n.text == n.hint
+
+
 def local_state(root: UiNode) -> str:
     """Hash of the state of interactive nodes (field filled, enabled, checked, selected).
 
-    Ignores texts, so changing list content or language does not alter it.
+    Ignores texts, so changing list content or language does not alter it. A field
+    whose text is its hint counts as empty.
     """
     state = [
-        (n.editable and bool(n.text), n.enabled, n.checked, n.selected)
+        (
+            n.editable and bool(n.text) and not shows_hint(n),
+            n.enabled,
+            n.checked,
+            n.selected,
+        )
         for n in interactive_nodes(root)
     ]
     return hashlib.sha1(repr(state).encode()).hexdigest()
+
+
+def field_texts(root: UiNode) -> str:
+    """Hash of the texts of editable fields.
+
+    Ephemeral progress signal for a run (did typing change a field, even when the
+    dump has no hint and the empty field showed its hint as text?). It may reflect
+    typed secrets, so it must never be stored.
+    """
+    texts = [n.text for n in iter_nodes(root) if n.editable]
+    return hashlib.sha1("\x1f".join(texts).encode()).hexdigest()
 
 
 def scroll_content(root: UiNode) -> str:
