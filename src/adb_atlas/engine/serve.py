@@ -154,7 +154,9 @@ def file_problem(
     """
     if step.type != "push_file":
         return None
-    name = step.file_var or ""
+    name = step.file_var
+    if not name:  # corrupt step: only a replayed recipe can be blamed
+        return "push_file: no file variable", source == "atlas"
     value = variables.get(name)
     if isinstance(value, File):
         return None

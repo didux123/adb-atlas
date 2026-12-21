@@ -9,6 +9,7 @@ from sqlalchemy import text
 from adb_atlas import File, Observation, Outcome, RunFinishedError, Secret
 from adb_atlas.ai.schema import AiAction
 from adb_atlas.contract import MissingVariable
+from adb_atlas.recipe import RecipeStep
 from adb_atlas.testing import FakeNavigator
 
 MESSAGING = "com.google.android.apps.messaging"
@@ -122,12 +123,21 @@ def test_aborted_counts_reported_last_step(atlas_factory, store):
     assert policy(store, s1)["success"] == 1 and policy(store, s2)["success"] == 1
 
 
-def test_done_by_caller_needs_report_for_last_step(atlas_factory, store):
+def test_done_by_caller_counts_unreported_last_step(atlas_factory, store):
     run, s1, s2 = _list_then_conversation(atlas_factory)
+    run.finish("done")  # the caller declares done after executing the last action
+    assert policy(store, s1)["success"] == 1
+    p2 = policy(store, s2)
+    assert p2["success"] == 1 and p2["completes_goal"] is True
+    assert policy(store, s1)["completes_goal"] is False
+
+
+def test_done_by_caller_skips_last_step_reported_failed(atlas_factory, store):
+    run, s1, s2 = _list_then_conversation(atlas_factory)
+    run.report(Outcome(ok=False, error="adb"))
     run.finish("done")
-    assert policy(store, s1)["success"] == 1 and policy(store, s2)["success"] == 0
-    # last executed goal policy (the list one) is marked as completing
-    assert policy(store, s1)["completes_goal"] is True
+    assert policy(store, s1)["success"] == 1 and policy(store, s1)["completes_goal"]
+    assert policy(store, s2)["success"] == 0
 
 
 def test_done_by_caller_with_report_confirms_and_marks(atlas_factory, store):
@@ -297,6 +307,32 @@ def test_push_file_unknown_variable_fails(atlas_factory, store):
     a = run.next_step(obs("messages_list_3.xml"))
     assert a.type == "failed" and "photo" in a.reason and run.status == "failed"
     assert policy(store, a.screen_id)["failure"] == 0  # AI-sourced: no penalty
+
+
+def test_push_file_without_file_var_names_problem(atlas_factory, store):
+    nav = FakeNavigator([push_resp("photo")])
+    atlas = atlas_factory(nav)
+    learn = atlas.start_run("d", "P {photo}", {"photo": File(path="/tmp/a.jpg")})
+    a = learn.next_step(obs("messages_list_3.xml"))
+    learn.finish("aborted")
+    p = policy(store, a.screen_id)
+    recipe = [dict(p["recipe"][0], file_var=None)]
+    store.update_policy_recipe(p["id"], [RecipeStep(**recipe[0])])
+    run = atlas.start_run("d", "P {photo}", {"photo": File(path="/tmp/a.jpg")})
+    b = run.next_step(obs("messages_list_3.xml"))
+    assert b.type == "failed" and b.reason == "push_file: no file variable"
+
+
+def test_no_double_penalty_in_one_next_step(atlas_factory, store):
+    # unchanged screen fails the policy, then the loop-hinted AI says impossible:
+    # the terminal penalty must not hit the same policy again in that call
+    nav = FakeNavigator([list_resp(), resp(impossible_reason="bloqué")])
+    run = atlas_factory(nav, max_consecutive_failures=5).start_run("d", "G", {})
+    a = run.next_step(obs("messages_list_3.xml"))
+    run.next_step(obs("messages_list_3.xml"))  # unchanged: failure 1, replayed
+    end = run.next_step(obs("messages_list_3.xml"))  # failure 2, loop → impossible
+    assert end.type == "failed" and nav.requests[-1].hint == "loop"
+    assert policy(store, a.screen_id)["failure"] == 2
 
 
 def test_push_file_non_file_variable_fails(atlas_factory):

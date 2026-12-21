@@ -70,6 +70,7 @@ class Run(Discovery):
         self._name: str | None = None
         self._previous_name: str | None = None
         self._streak = 0
+        self._failed_now: set[int] = set()  # policies failed in this next_step
         self._history: list[str] = []
         self._ledger = Ledger()  # executed steps, confirmed when the run ends
         self._provided_on: str | None = None  # screen where provide() was called
@@ -83,6 +84,7 @@ class Run(Discovery):
 
     def next_step(self, obs: Observation) -> Action:
         self._check_open()
+        self._failed_now = set()
         ctx = self._observe(obs)
         if self._steps >= self._config.max_steps:
             current = ctx if isinstance(ctx, ObsContext) else None
@@ -146,6 +148,13 @@ class Run(Discovery):
             if status == self.status:
                 return
             raise RunFinishedError(f"run {self.id} is already {self.status}")
+        pending = self._pending  # cleared if reported failed
+        if (
+            status == "done"
+            and pending is not None
+            and pending.row_id == self._last_row
+        ):
+            self._ledger.mark(pending)  # the caller declares done after executing it
         self._close(status)
 
     def provide(self, variables: Mapping[str, VariableValue]) -> None:
@@ -373,6 +382,7 @@ class Run(Discovery):
             and last is not None
             and ctx is not None
             and last[1] == ctx.screen_id
+            and last[0] not in self._failed_now  # already failed by this call
         ):
             self._fail_policy(last[0])
         action = Action(
@@ -400,6 +410,7 @@ class Run(Discovery):
 
     def _fail_policy(self, policy_id: int) -> None:
         """Count a failure; too many in a row deactivate the policy."""
+        self._failed_now.add(policy_id)
         self._store.record_policy_failure(
             policy_id, self._config.max_consecutive_failures
         )
