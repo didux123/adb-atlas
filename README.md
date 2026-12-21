@@ -7,7 +7,8 @@ L'outil appelant donne un **but** (« Envoyer {message} à {contact} », « Post
 - reconnaît les écrans (indépendamment de la langue : le texte affiché n'entre pas dans l'empreinte) ;
 - apprend les chemins qui marchent et les rejoue ensuite **sans IA** ;
 - consulte une IA (n'importe quel fournisseur via LiteLLM) uniquement sur les écrans inconnus ;
-- sait aussi rejoindre un écran déjà connu **par le graphe**, sans aucun appel IA.
+- sait aussi rejoindre un écran déjà connu **par le graphe**, sans aucun appel IA ;
+- garde une **fiche par téléphone** (modèle, Android, apps installées) pour que l'IA ouvre une app avec `launch_app` au lieu de la chercher à l'écran.
 
 Conception complète : [docs/superpowers/specs/2026-12-21-adb-atlas-design.md](docs/superpowers/specs/2026-12-21-adb-atlas-design.md).
 Validation sur téléphone : [docs/e2e-checklist.md](docs/e2e-checklist.md).
@@ -97,27 +98,32 @@ while True:
         activity=".ui.ConversationListActivity",   # optionnel (dumpsys)
         screen_size=(1080, 2400),
         locale="fr-FR",               # optionnel
+        # device_info=DeviceInfo(…),  # optionnel, à la 1re observation : voir « Fiche appareil »
     )
     action = run.next_step(obs)
     if action.type in ("done", "failed"):
         break
     if action.type == "need_variable":
-        # fournir la valeur et continuer, ou abandonner (run.finish("aborted"))
+        # votre outil obtient la valeur, puis Atlas redemande sur le même écran
         run.provide({action.missing.name: demander(action.missing.description)})
         continue
-    outcome = mon_outil.execute(action)           # l'appelant exécute l'action
+    outcome = mon_outil.execute(action)           # l'appelant exécute l'action (query comprise)
     run.report(outcome)                           # Outcome(ok=True) ou Outcome(ok=False, error="…")
 
 # Ici Atlas a renvoyé `done` ou `failed` : l'exécution est DÉJÀ close, rien d'autre à appeler.
 ```
 
-Garde-fou de l'appelant (seul cas où vous appelez `finish` vous-même) :
+Garde-fou de l'appelant : votre outil refuse une action et s'arrête de lui-même avec `finish("aborted")` (le seul autre appel à `finish` est le forçage facultatif `finish("done")`, voir le contrat) :
 
 ```python
-action = run.next_step(obs)
-if mon_garde_fou_refuse(action):       # ex. envoi final bloqué
-    run.finish("aborted")              # valide les étapes déjà exécutées
-    break
+while True:
+    action = run.next_step(observation())
+    if action.type in ("done", "failed"):
+        break
+    if mon_garde_fou_refuse(action):   # ex. envoi final bloqué
+        run.finish("aborted")          # valide les étapes déjà exécutées
+        break
+    run.report(mon_outil.execute(action))
 ```
 
 Contrat :
@@ -157,6 +163,7 @@ Atlas trouve et apprend le chemin ; **il ne juge pas si une action est risquée*
 | `launch_app` | lancer `action.package` |
 | `wait` | dormir environ 1 s puis ré-observer (chargement, écran invalide) ; ne pas considérer comme une erreur |
 | `push_file` | copier `action.file_path` sur le téléphone (ex. `/sdcard/Pictures/…`) **et déclencher l'indexation média**, pour que la photo apparaisse **en premier** dans le sélecteur. La recette apprise dit alors « premier élément », valable quel que soit le fichier |
+| `query` | une **question au téléphone**, en liste fermée (`action.query`) : exécuter puis répondre avec `run.report(Outcome(ok=True, data=…))`, voir « Fiche appareil » ; ne change pas l'écran |
 | `need_variable` | une info manque (`action.missing.name`, `.description`) : appeler `run.provide({nom: valeur})` puis `next_step` à nouveau, ou abandonner avec `finish("aborted")` |
 | `done` | but atteint : arrêter la boucle |
 | `failed` | impossible (raison dans `action.reason`) ou `max_steps` dépassé : arrêter la boucle |
@@ -171,6 +178,46 @@ Après chaque action exécutée, appelez `run.report(Outcome(ok=...))`. Un éche
 - La reconnaissance ignore les textes affichés (donc la langue) : changer la langue du téléphone ne duplique pas les écrans.
 - Au rejeu, si l'élément visé est hors de l'écran, Atlas fait défiler (swipe) jusqu'à ce qu'il apparaisse.
 - La 2e exécution d'un même but doit donc être entièrement `[atlas]`, sans appel IA.
+
+## Fiche appareil et questions au téléphone
+
+Atlas garde dans la base commune une **fiche par téléphone** (clé : le `device_id` de `start_run`) : modèle, fabricant, version d'Android, langue, taille d'écran et **liste des apps lançables** (package, version si connue), avec la date de mise à jour. Elle est visible sur la page web (**Appareils**) et avec `atlas devices`. Elle ne contient aucune donnée personnelle en dehors des noms de packages.
+
+**Envoyer la fiche** : à la première observation de l'exécution, joignez `device_info` (ou appelez `atlas.update_device(device_id, info)` quand vous voulez). Les champs `None` gardent la valeur déjà connue ; `apps=None` veut dire « inconnue », `apps=[]` « aucune app ».
+
+```python
+from adb_atlas import AppInfo, DeviceInfo
+
+info = DeviceInfo(
+    model="Redmi 9A", manufacturer="Xiaomi", android_version="10", locale="fr-FR",
+    screen_size=(720, 1600),
+    apps=[AppInfo(package="com.whatsapp"), AppInfo(package="com.google.android.apps.messaging")],
+)
+action = run.next_step(Observation(…, device_info=info))   # 1re observation seulement
+atlas.device("emulator-5554")                              # la fiche stockée (dict), ou None
+```
+
+Les apps lançables s'obtiennent avec `adb shell cmd package query-activities --brief -a android.intent.action.MAIN -c android.intent.category.LAUNCHER` (lignes `package/activité`), à défaut `pm list packages`. Le pilote de test le fait avec `AdbDriver.device_info()`.
+
+**Règle des apps installées** : l'IA reçoit la liste des packages (triée, 300 au plus) et doit **ouvrir l'app visée avec `launch_app`** plutôt que la chercher sur l'écran d'accueil ou dans le tiroir d'apps. Un `launch_app` vers un package absent de la liste connue est refusé : l'IA est relancée une fois (« package not installed »), puis l'exécution échoue. Si la liste est inconnue ou vide, aucun contrôle.
+
+**Action `query`** : l'IA peut poser une question au téléphone, **uniquement** parmi `installed_apps`, `current_app` et `device_info`. Votre outil l'exécute et renvoie la réponse :
+
+```python
+if action.type == "query":
+    if action.query == "installed_apps":
+        data = {"apps": [{"package": p, "version": None} for p in apps_lançables()]}
+    elif action.query == "current_app":
+        data = {"package": pkg_au_premier_plan, "activity": activité}
+    else:  # "device_info"
+        data = {"model": …, "manufacturer": …, "android_version": …, "locale": …,
+                "screen_size": [largeur, hauteur], "apps": […]}   # champs de DeviceInfo
+    run.report(Outcome(ok=True, data=data))   # ou Outcome(ok=False, error="…")
+```
+
+Atlas met à jour la fiche (`installed_apps`, `device_info`) et transmet la réponse à l'IA à l'étape suivante. Un échec (`ok=False`, ou pas de `report`) est seulement signalé à l'IA, sans pénalité. Une `query` n'est **jamais apprise** : elle n'entre ni dans les recettes ni dans les transitions, et la navigation par le graphe ne l'utilise pas.
+
+**Pas de shell libre ni de liens profonds** : les textes à l'écran viennent de n'importe qui (un message reçu peut contenir des instructions pour l'IA) ; laisser l'IA lancer des commandes ouvrirait la porte à cette injection. Les liens profonds (`am start -d …`) ne sont pas connus d'avance pour chaque app : l'IA devrait les deviner.
 
 ## Navigation par le graphe (sans IA)
 
@@ -212,6 +259,9 @@ uv run atlas run --device SERIAL --goal "Se connecter" --var login=moi --secret 
 uv run atlas navigate --device SERIAL --home --app com.google.android.apps.messaging
 uv run atlas navigate --device SERIAL --to 42
 
+# Fiches appareils stockées : id, modèle, Android, nombre d'apps, mise à jour
+uv run atlas devices
+
 # Enregistrer l'écran courant comme fixture de test (dumps/NAME.xml + screens/NAME.png)
 uv run atlas record-fixture --device SERIAL --name conversation_list
 
@@ -219,7 +269,7 @@ uv run atlas db upgrade     # migrations
 uv run atlas web            # page web en direct
 ```
 
-Options utiles de `run` : `--max-steps N`, `--verbose` (affiche les messages d'erreur, secrets masqués), `--app PACKAGE` (lance l'app avant). Codes de sortie : 0 réussi, 1 échec, 2 variable manquante, 130 Ctrl-C (les deux derniers terminent l'exécution en `aborted`).
+Options utiles de `run` : `--max-steps N`, `--verbose` (affiche les messages d'erreur, secrets masqués), `--app PACKAGE` (lance l'app avant). `run` et `navigate` envoient la fiche du téléphone avec la première observation, et répondent aux `query` de l'IA. Codes de sortie : 0 réussi, 1 échec, 2 variable manquante, 130 Ctrl-C (les deux derniers terminent l'exécution en `aborted`).
 
 ## Page web
 
@@ -228,7 +278,7 @@ uv run atlas web                      # http://127.0.0.1:8765
 uv run atlas web --host 127.0.0.1 --port 8765
 ```
 
-Vue en direct, en lecture seule : arbre des apps, écrans, recettes, exécutions et étapes. Sans ressource externe. Sur PostgreSQL elle utilise LISTEN (connexion directe ou de session) ; sur SQLite elle interroge périodiquement. Pour la voir bouger : `uv run python scripts/demo_seed.py` sur la même base.
+Vue en direct, en lecture seule : arbre des apps, écrans, recettes, exécutions et étapes, fiches des appareils (apps lançables). Sans ressource externe. Sur PostgreSQL elle utilise LISTEN (connexion directe ou de session) ; sur SQLite elle interroge périodiquement. Pour la voir bouger : `uv run python scripts/demo_seed.py` sur la même base.
 
 **Écoute sur 127.0.0.1 par défaut.** Il n'y a pas d'authentification : n'exposez pas la page (`--host 0.0.0.0` affiche un avertissement). Les captures stockées en base peuvent contenir des **données personnelles** (messages, contacts…).
 
@@ -238,4 +288,4 @@ Vue en direct, en lecture seule : arbre des apps, écrans, recettes, exécutions
 - Une politique (recette d'un but) n'a qu'**un seul écran terminal**, reconnu par son seul identifiant d'écran.
 - Si l'écran terminal est aussi l'écran de départ, succès et échec ne se distinguent pas : le garde-fou de l'appelant doit surveiller ce cas.
 - La première connexion `uiautomator2` **installe des APK auxiliaires** sur le téléphone (Redmi 9A / MIUI : accepter l'installation par USB).
-- **La validation sur téléphone réel reste à faire** : suivre [docs/e2e-checklist.md](docs/e2e-checklist.md). 279 tests passent, 5 sont sautés sans `ATLAS_TEST_PG_URL` (ceux de PostgreSQL). Les tests automatiques utilisent des dumps enregistrés et des doublures.
+- **La validation sur téléphone réel reste à faire** : suivre [docs/e2e-checklist.md](docs/e2e-checklist.md). 326 tests passent, 6 sont sautés sans `ATLAS_TEST_PG_URL` (ceux de PostgreSQL). Les tests automatiques utilisent des dumps enregistrés et des doublures.
