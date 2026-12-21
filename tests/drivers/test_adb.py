@@ -311,3 +311,12 @@ def test_pm_fallback_lists_third_party_apps_first():
         ("android", True),
         ("com.android.x", True),
     ]
+
+
+def test_screenshot_pil_image_encoded_to_png():
+    from PIL import Image
+
+    dev = FakeDevice()
+    dev.screenshot = lambda format=None: Image.new("RGB", (4, 4), "red")
+    shot = driver(dev).observe().screenshot
+    assert shot.startswith(b"\x89PNG")

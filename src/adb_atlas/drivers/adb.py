@@ -68,8 +68,25 @@ class AdbDriver:
         if self._device is None:  # lazy: connecting installs helper APKs on the phone
             import uiautomator2
 
-            self._device = uiautomator2.connect(self.serial)
+            try:
+                self._device = uiautomator2.connect(self.serial)
+            except Exception:  # noqa: BLE001
+                # MIUI: uiautomator2's own sync push of its helper APK can fail
+                # (AdbError FAIL) while the `adb push` CLI works; push it, retry once.
+                self._push_helper_apk()
+                self._device = uiautomator2.connect(self.serial)
         return self._device
+
+    def _push_helper_apk(self) -> None:
+        import subprocess
+        from importlib.resources import as_file, files
+
+        with as_file(files("uiautomator2") / "assets" / "u2.apk") as apk:
+            subprocess.run(
+                ["adb", "-s", self.serial, "push", str(apk), "/data/local/tmp/u2.apk"],
+                check=False,
+                capture_output=True,
+            )
 
     # ---- observation -----------------------------------------------------------------
 
@@ -148,12 +165,18 @@ class AdbDriver:
         )
 
     @staticmethod
-    def _png(data: bytes | None) -> bytes | None:
-        if not data or data.startswith(_PNG_MAGIC):
-            return data
+    def _png(data: Any) -> bytes | None:
+        """PNG bytes from uiautomator2's screenshot (a PIL image, or encoded bytes)."""
+        if data is None:
+            return None
         from PIL import Image
 
         buf = io.BytesIO()
+        if isinstance(data, Image.Image):  # uiautomator2 >= 3 returns a PIL image
+            data.convert("RGB").save(buf, format="PNG")
+            return buf.getvalue()
+        if not data or data.startswith(_PNG_MAGIC):
+            return data
         with Image.open(io.BytesIO(data)) as image:
             image.convert("RGB").save(buf, format="PNG")
         return buf.getvalue()
@@ -175,7 +198,7 @@ class AdbDriver:
             if self._clock() >= deadline:
                 break
             self._sleep(0.3)
-        shot = self._png(d.screenshot(format="raw"))
+        shot = self._png(d.screenshot())
         locale = self._locale()
         version = self._app_version(package) if package else None
         return Observation(
