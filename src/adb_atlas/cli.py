@@ -17,14 +17,14 @@ from adb_atlas.contract import (
     Action,
     File,
     MissingVariable,
-    Observation,
+    Observation,  # noqa: F401  # re-exported (tests build observations here)
     ResolvableSpec,
     Secret,
     VariableValue,
-    merge_resolvable,
     printable,
 )
-from adb_atlas.engine.run import RunFinishedError
+from adb_atlas.drive import describe as _describe  # noqa: F401  # re-exported
+from adb_atlas.drive import drive
 from adb_atlas.knowledge.store import upgrade
 
 app = typer.Typer(
@@ -98,39 +98,6 @@ def parse_resolvables(raw: list[str]) -> list[ResolvableSpec]:
                 f"{item!r}: {reason}", param_hint="--resolvable"
             ) from None
     return out
-
-
-def _redact(text: str, variables: dict[str, VariableValue]) -> str:
-    """Mask every Secret value (whole token) of the run."""
-    values = sorted(
-        {
-            v.reveal()
-            for v in variables.values()
-            if isinstance(v, Secret) and v.reveal()
-        },
-        key=len,
-        reverse=True,
-    )
-    for value in values:
-        text = re.sub(rf"(?<!\w){re.escape(value)}(?!\w)", "***", text)
-    return text
-
-
-def _describe(action: Action) -> str:
-    """One line; never prints typed text (it may be a secret)."""
-    target = ""
-    if action.target is not None:
-        sel = action.target.selector
-        if sel is not None:
-            target = (
-                sel.resource_id or sel.text or sel.content_desc or sel.class_name or ""
-            )
-        if not target and action.target.bounds:
-            target = str(action.target.bounds)
-    extra = action.package or action.direction or action.file_path or action.query or ""
-    if action.type == "launch_app" and action.cold:
-        extra = f"{extra} (cold)"
-    return f"[{action.source}] {action.type} {target or extra} {action.reason}".rstrip()
 
 
 @app.command()
@@ -262,79 +229,22 @@ def _drive(
 ) -> int:
     """Observe → next_step → execute until done/failed; returns the exit code.
 
-    Shared by `run` and `navigate`; the run never stays "running".
-    """
-    code = 0
-    first = True
-    try:
-        if launch is not None:
-            driver.execute(launch)
-        while True:
-            obs = driver.observe()
-            if first:  # device profile once per run; later via `query device_info`
-                first = False
-                obs = _with_device_info(obs, driver)
-            action = run_.next_step(obs)
-            if verbose:  # one line per AI call (already masked; masked again)
-                for line in getattr(run_, "pop_ai_calls", list)():
-                    typer.echo(_redact(line, variables))
-            typer.echo(_redact(_describe(action), variables))
-            if action.type == "done":
-                run_.finish("done")
-                break
-            if action.type == "failed":
-                run_.finish("failed")
-                code = 1
-                break
-            if action.type == "need_variable":
-                missing = action.missing
-                if missing is not None:  # the declared secrecy wins (task 17)
-                    declared = {r.name: r for r in resolvables or []}
-                    missing = merge_resolvable(missing, declared.get(missing.name))
-                value = _ask_value(missing) if ask and missing is not None else None
-                if value is not None:
-                    assert missing is not None
-                    variables[missing.name] = value  # redacted from now on
-                    run_.provide({missing.name: value})
-                    continue
-                name = missing.name if missing else "?"
-                desc = missing.description if missing else ""
-                line = f"missing variable: {name} {printable(desc)}".rstrip()
-                typer.echo(line, err=True)
-                run_.finish("aborted")
-                code = 2
-                break
-            run_.report(driver.execute(action))  # a wait sleeps inside execute
-    except KeyboardInterrupt:
-        typer.echo("aborted")
-        code = 130
-    except Exception as e:  # noqa: BLE001  # keep the run from staying "running"
-        detail = f": {_redact(str(e), variables)}" if verbose else ""
-        typer.echo(f"error: {type(e).__name__}{detail}", err=True)
-        code = 1
-        _finish_quietly(run_, "failed")  # a crash, not a user abort
-    finally:
-        _finish_quietly(run_, "aborted")  # Ctrl-C (no-op if already finished)
-    return code
+    Shared by `run` and `navigate`; the run never stays "running"."""
 
+    def on_need(missing: MissingVariable) -> dict[str, VariableValue] | None:
+        value = _ask_value(missing)
+        return None if value is None else {missing.name: value}
 
-def _finish_quietly(run_: Any, status: str) -> None:
-    """finish(status), ignoring a run that already ended (in another status)."""
-    try:
-        run_.finish(status)
-    except RunFinishedError:
-        pass
-
-
-def _with_device_info(obs: Any, driver: Any) -> Any:
-    """The observation with the driver's device profile (best effort)."""
-    get_info = getattr(driver, "device_info", None)
-    if get_info is None or not isinstance(obs, Observation):
-        return obs
-    try:
-        return obs.model_copy(update={"device_info": get_info()})
-    except Exception:  # noqa: BLE001  # the profile is optional: never block a run
-        return obs
+    return drive(
+        run_,
+        driver,
+        variables,
+        verbose=verbose,
+        launch=launch,
+        on_need=on_need if ask else None,
+        resolvables=resolvables,
+        echo=typer.echo,
+    )
 
 
 @app.command()
