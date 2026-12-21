@@ -384,3 +384,17 @@ def test_warm_launch_never_stops(fake_device):
     )
     assert ("app_start", "com.x") in fake_device.calls
     assert not any(c[0] == "shell" and "force-stop" in c[1] for c in fake_device.calls)
+
+
+def test_swipe_inside_target_bounds(fake_device):
+    a = Action(
+        type="swipe",
+        direction="up",
+        target=Target(bounds=(480, 1015, 640, 1281)),
+        source="ai",
+    )
+    driver(fake_device).execute(a)
+    call = next(c for c in fake_device.calls if c[0] == "swipe")
+    x1, y1, x2, y2 = call[1:5]
+    assert x1 == x2 == 560
+    assert 1015 < y2 < y1 < 1281  # finger moves up, inside the picker column

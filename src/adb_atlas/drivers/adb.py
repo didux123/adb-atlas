@@ -274,10 +274,20 @@ class AdbDriver:
             return int(target.rel_point[0] * w), int(target.rel_point[1] * h)
         return None
 
-    def _swipe(self, direction: str) -> None:
-        w, h = self.device.window_size()
-        cx, cy = w // 2, h // 2
-        dx, dy = int(w * 0.3), int(h * 0.2)
+    def _swipe(
+        self, direction: str, bounds: tuple[int, int, int, int] | None = None
+    ) -> None:
+        """Swipe inside the target element when it has bounds (a picker wheel,
+        a carousel, a list), otherwise across the middle of the screen."""
+        if bounds is not None and bounds[2] > bounds[0] and bounds[3] > bounds[1]:
+            x1, y1, x2, y2 = bounds
+            cx, cy = (x1 + x2) // 2, (y1 + y2) // 2
+            dx = max(int((x2 - x1) * 0.35), 20)
+            dy = max(int((y2 - y1) * 0.35), 20)
+        else:
+            w, h = self.device.window_size()
+            cx, cy = w // 2, h // 2
+            dx, dy = int(w * 0.3), int(h * 0.2)
         # "direction" is the direction the FINGER moves (see Action.direction,
         # AiAction.direction and the navigator system prompt)
         x1, y1, x2, y2 = {
@@ -320,7 +330,7 @@ class AdbDriver:
         elif a.type == "swipe":
             if a.direction is None:
                 raise ValueError("swipe: no direction")
-            self._swipe(a.direction)
+            self._swipe(a.direction, a.target.bounds if a.target else None)
         elif a.type in ("back", "home"):
             d.press(a.type)
         elif a.type == "launch_app":
