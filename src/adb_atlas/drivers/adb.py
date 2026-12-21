@@ -302,6 +302,8 @@ class AdbDriver:
             try:
                 d.send_keys(a.text or "", clear=True)
             except Exception as e:  # noqa: BLE001
+                if "INJECT_EVENTS" in str(e):  # MIUI: input injection off
+                    raise _TypeFailed(INJECT_REFUSED) from None
                 # never echo the message: it could contain the typed (secret) text
                 raise _TypeFailed(f"type_text failed: {type(e).__name__}") from None
         elif a.type == "swipe":

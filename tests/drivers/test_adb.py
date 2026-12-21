@@ -336,3 +336,18 @@ def test_inject_events_refusal_is_explained(fake_device):
         "input injection refused by the phone "
         "(MIUI: enable 'USB debugging (Security settings)')"
     )
+
+
+def test_inject_events_refusal_explained_for_type_text(fake_device):
+    def refuse(*a, **kw):
+        raise RuntimeError(
+            "java.lang.SecurityException: Injecting to another application "
+            "requires INJECT_EVENTS permission"
+        )
+
+    fake_device.send_keys = refuse
+    out = driver(fake_device).execute(
+        Action(type="type_text", text="s3cr3t", target=T_EDIT, source="atlas")
+    )
+    assert not out.ok and "USB debugging (Security settings)" in out.error
+    assert "s3cr3t" not in out.error
