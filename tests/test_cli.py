@@ -217,9 +217,24 @@ def test_bad_var_exits_2(stubs):
     assert invoke("--var", "oops").exit_code == 2
 
 
-def test_web_is_a_stub():
+def test_web_requires_db_url(monkeypatch):
+    monkeypatch.delenv("ATLAS_DB_URL", raising=False)
     r = runner.invoke(app, ["web"])
-    assert r.exit_code == 1 and "not yet implemented (Task 10)" in r.output
+    assert r.exit_code == 1 and "ATLAS_DB_URL" in r.output
+
+
+def test_web_serves_on_loopback_by_default(monkeypatch):
+    import uvicorn
+
+    calls = []
+    monkeypatch.setenv("ATLAS_DB_URL", "sqlite+pysqlite:///:memory:")
+    monkeypatch.setattr(uvicorn, "run", lambda a, **kw: calls.append(kw))
+    r = runner.invoke(app, ["web"])
+    assert r.exit_code == 0 and calls == [{"host": "127.0.0.1", "port": 8765}]
+    assert "warning" not in r.output
+    r = runner.invoke(app, ["web", "--host", "0.0.0.0", "--port", "9000"])
+    assert calls[-1] == {"host": "0.0.0.0", "port": 9000}
+    assert "not loopback" in r.output
 
 
 def test_db_upgrade(monkeypatch):

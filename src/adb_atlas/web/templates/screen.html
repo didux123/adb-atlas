@@ -1,0 +1,47 @@
+{% extends "base.html" %}
+{% block title %}{{ s.name }} · ADB Atlas{% endblock %}
+{% block content %}
+<p><a href="/apps/{{ s.package }}">← {{ s.package }}</a></p>
+<h1>{{ s.name or ("écran " ~ s.id) }}
+  {% if s.is_obstacle %}<span class="badge obstacle">obstacle</span>{% endif %}</h1>
+<div class="cols">
+  {% if s.has_thumbnail %}<img class="thumb" src="/screens/{{ s.id }}/thumbnail.jpg" alt="capture de l'écran">{% endif %}
+  <div>
+    <p>{{ s.description }}</p>
+    <dl>
+      <dt>Activité</dt><dd>{{ s.activity or "—" }}</dd>
+      <dt>Vu</dt><dd>{{ s.hits }} fois, {{ s.variants }} variante(s) · {{ s.first_seen }} → {{ s.last_seen }}</dd>
+      <dt>Langues</dt><dd>{{ s.locales | join(", ") or "—" }}</dd>
+      <dt>Versions</dt><dd>{{ s.app_versions | join(", ") or "—" }}</dd>
+    </dl>
+  </div>
+</div>
+
+<h2>Éléments</h2>
+{% if s.elements %}
+<table><tr><th>Élément</th></tr>
+{% for e in s.elements %}<tr><td><code>{{ e | pretty }}</code></td></tr>{% endfor %}</table>
+{% else %}<p class="muted">Aucun.</p>{% endif %}
+
+<h2>Politiques</h2>
+{% for p in s.policies %}
+<div class="card {{ '' if p.active else 'inactive' }}">
+  <strong>{{ p.goal or "(globale)" }}</strong>
+  <span class="badge">{{ p.scope }}</span>
+  <span class="badge src-{{ p.source }}">{{ p.source }}</span>
+  {% if p.completes_goal %}<span class="badge terminal">termine le but</span>{% endif %}
+  {% if not p.active %}<span class="badge st-failed">inactive</span>{% endif %}
+  <span class="muted">✓ {{ p.success }} · ✗ {{ p.failure }}{% if p.consecutive_failures %} ({{ p.consecutive_failures }} d'affilée){% endif %}</span>
+  {% if p.terminal_screen_id %}<div>écran terminal : <a href="/screens/{{ p.terminal_screen_id }}">{{ names.get(p.terminal_screen_id) or p.terminal_screen_id }}</a></div>{% endif %}
+  <ol>{% for step in p.recipe %}<li><code>{{ step | pretty }}</code></li>{% endfor %}</ol>
+</div>
+{% else %}<p class="muted">Aucune.</p>{% endfor %}
+
+<h2>Transitions</h2>
+<div class="cols">
+<div><h3>Entrantes</h3>
+{% for t in incoming %}<div><a href="/screens/{{ t.from_screen }}">{{ names.get(t.from_screen) or t.from_screen }}</a> ×{{ t.count }} <span class="muted">{{ t.goal }}</span></div>{% else %}<p class="muted">Aucune.</p>{% endfor %}</div>
+<div><h3>Sortantes</h3>
+{% for t in outgoing %}<div><a href="/screens/{{ t.to_screen }}">{{ names.get(t.to_screen) or t.to_screen }}</a> ×{{ t.count }} <span class="muted">{{ t.goal }}</span></div>{% else %}<p class="muted">Aucune.</p>{% endfor %}</div>
+</div>
+{% endblock %}

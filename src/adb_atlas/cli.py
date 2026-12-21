@@ -171,9 +171,23 @@ def web(
     host: Annotated[str, typer.Option()] = "127.0.0.1",
     port: Annotated[int, typer.Option()] = 8765,
 ) -> None:
-    """Serve the web UI."""
-    typer.echo("not yet implemented (Task 10)", err=True)
-    raise typer.Exit(1)
+    """Serve the live web UI (read-only view of the atlas)."""
+    import uvicorn
+
+    from adb_atlas.knowledge.store import AtlasStore
+    from adb_atlas.web.app import create_app
+
+    url = os.environ.get("ATLAS_DB_URL")
+    if not url:
+        typer.echo("ATLAS_DB_URL is not set", err=True)
+        raise typer.Exit(1)
+    if host not in ("127.0.0.1", "localhost", "::1"):
+        typer.echo(
+            f"warning: {host} is not loopback; the UI has no authentication "
+            "and shows goals, screens and masked variables to anyone who can reach it",
+            err=True,
+        )
+    uvicorn.run(create_app(AtlasStore(url)), host=host, port=port)
 
 
 @db_app.command("upgrade")

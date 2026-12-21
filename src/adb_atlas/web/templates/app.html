@@ -1,0 +1,24 @@
+{% extends "base.html" %}
+{% macro node(n) %}
+<li>
+  {% if n.children %}
+  <details data-id="{{ n.screen_id }}" open><summary>{{ label(n) }}</summary>
+    <ul>{% for c in n.children %}{{ node(c) }}{% endfor %}</ul>
+  </details>
+  {% else %}<span class="leaf">{{ label(n) }}</span>{% endif %}
+  {% if n.links %}<span class="links muted">↺
+    {% for l in n.links %}<a href="/screens/{{ l }}">{{ names[l] or l }}</a>{% if not loop.last %}, {% endif %}{% endfor %}</span>{% endif %}
+</li>
+{% endmacro %}
+{% macro label(n) %}<a href="/screens/{{ n.screen_id }}">{{ n.name or ("écran " ~ n.screen_id) }}</a>
+  {% if n.is_obstacle %}<span class="badge obstacle">obstacle</span>{% endif %}
+  {% if n.screen_id in terminals %}<span class="badge terminal" title="écran terminal d'un but">🏁</span>{% endif %}
+  {% if out_counts.get(n.screen_id) %}<span class="muted">{{ out_counts[n.screen_id] }} transition(s)</span>{% endif %}{% endmacro %}
+{% block title %}{{ package }} · ADB Atlas{% endblock %}
+{% block content %}
+<h1>{{ package }}</h1>
+<p class="muted">{{ n_screens }} écran(s)</p>
+{% if roots %}
+<ul class="tree">{% for r in roots %}{{ node(r) }}{% endfor %}</ul>
+{% else %}<p class="muted">Aucun écran.</p>{% endif %}
+{% endblock %}

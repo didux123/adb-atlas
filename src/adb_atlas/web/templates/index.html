@@ -1,0 +1,14 @@
+{% extends "base.html" %}
+{% block content %}
+<h1>Applications</h1>
+{% if apps %}
+<table>
+<tr><th>Package</th><th>Libellé</th><th>Écrans</th><th>Dernière vue</th></tr>
+{% for a in apps %}
+<tr><td><a href="/apps/{{ a.package }}">{{ a.package }}</a></td><td>{{ a.label or "" }}</td><td>{{ a.screens }}</td><td>{{ a.last_seen or "" }}</td></tr>
+{% endfor %}
+</table>
+{% else %}<p class="muted">Aucune application apprise pour l'instant.</p>{% endif %}
+<h2>Runs récents</h2>
+{% include "_runs_table.html" %}
+{% endblock %}

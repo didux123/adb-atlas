@@ -1,0 +1,18 @@
+<!doctype html>
+<html lang="fr">
+<head>
+<meta charset="utf-8">
+<title>{% block title %}ADB Atlas{% endblock %}</title>
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<link rel="stylesheet" href="/static/app.css">
+</head>
+<body>
+<header>
+  <a class="brand" href="/">ADB Atlas</a>
+  <nav><a href="/">Apps</a> <a href="/runs">Runs</a></nav>
+  <span id="live" class="live" title="flux temps réel">●</span>
+</header>
+<main id="content">{% block content %}{% endblock %}</main>
+<script src="/static/live.js"></script>
+</body>
+</html>
