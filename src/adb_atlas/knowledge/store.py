@@ -333,16 +333,23 @@ class AtlasStore:
 
     # ---- policies --------------------------------------------------------------------
 
-    def get_policy(self, goal: str, screen_id: int) -> PolicyRecord | None:
+    def get_policy(
+        self, goal: str, screen_id: int, *, scope: str | None = None
+    ) -> PolicyRecord | None:
+        """Active goal policy of the screen, else its global one (`scope` restricts)."""
         with self._sessions() as session:
             base = select(Policy).where(
                 Policy.screen_id == screen_id, Policy.active.is_(True)
             )
             order = Policy.id.desc()
-            row = session.scalar(
-                base.where(Policy.scope == "goal", Policy.goal == goal).order_by(order)
-            )
-            if row is None:
+            row = None
+            if scope in (None, "goal"):
+                row = session.scalar(
+                    base.where(Policy.scope == "goal", Policy.goal == goal).order_by(
+                        order
+                    )
+                )
+            if row is None and scope in (None, "global"):
                 row = session.scalar(
                     base.where(Policy.scope == "global").order_by(order)
                 )
@@ -452,12 +459,28 @@ class AtlasStore:
             self._notify(session, "policy", {"id": policy_id})
 
     def set_terminal_screen(self, policy_id: int, screen_id: int) -> None:
-        """Remember the screen that shows this policy's goal reached."""
+        """Remember the screen that shows this policy's goal reached.
+
+        One terminal per policy (the last one seen wins), matched by screen id
+        only: the local state of that screen is ignored (known limitation).
+        """
         with self._sessions.begin() as session:
             session.execute(
                 update(Policy)
                 .where(Policy.id == policy_id)
                 .values(terminal_screen_id=screen_id, updated_at=utcnow())
+            )
+            self._notify(session, "policy", {"id": policy_id})
+
+    def unmark_completes_goal(self, policy_id: int) -> None:
+        """The goal turned out not reached after this policy: forget it completes."""
+        with self._sessions.begin() as session:
+            session.execute(
+                update(Policy)
+                .where(Policy.id == policy_id)
+                .values(
+                    completes_goal=False, terminal_screen_id=None, updated_at=utcnow()
+                )
             )
             self._notify(session, "policy", {"id": policy_id})
 

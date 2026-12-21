@@ -9,6 +9,7 @@ from sqlalchemy import text
 from adb_atlas import File, Observation, Outcome, RunFinishedError, Secret
 from adb_atlas.ai.schema import AiAction
 from adb_atlas.contract import MissingVariable
+from adb_atlas.engine.discover import GOAL_CHECK_HINT
 from adb_atlas.recipe import RecipeStep
 from adb_atlas.testing import FakeNavigator
 
@@ -466,3 +467,85 @@ def test_legacy_completing_policy_asks_ai(atlas_factory, store):
     assert done.type == "done" and done.source == "ai" and len(nav.requests) == 3
     assert nav.requests[-1].hint is not None and "goal" in nav.requests[-1].hint
     assert policy(store, conv)["terminal_screen_id"] == done.screen_id
+
+
+# ---- round 2: no blind goal replay while verifying the terminal screen -----------
+
+
+def _stays_on_conversation(atlas):
+    """Replay type+send; after Send the app stays on Conversation (state changes)."""
+    run = _replay_until_sent(atlas)
+    return run, run.next_step(obs("conversation_empty.xml"))
+
+
+def test_mismatch_on_own_screen_asks_ai_never_resends(atlas_factory, store):
+    nav = _terminal_nav(resp("Conversation", goal_reached=True))
+    atlas = atlas_factory(nav)
+    _, conv, _ = _learn_terminal(atlas)
+    run, a = _stays_on_conversation(atlas)
+    assert a.type == "done" and a.source == "ai" and len(nav.requests) == 3
+    assert nav.requests[-1].hint.startswith(GOAL_CHECK_HINT)
+    served = [s["action"]["type"] for s in store.run_steps(run.id)]
+    assert served == ["type_text", "tap", "done"]  # sent once only
+    assert policy(store, conv)["terminal_screen_id"] == conv  # terminal updated
+
+
+def test_goal_check_not_reached_serves_ai_actions_and_unlearns(atlas_factory, store):
+    back = resp("Conversation", actions=[AiAction(type="back")])
+    nav = _terminal_nav(back)
+    atlas = atlas_factory(nav)
+    _, conv, _ = _learn_terminal(atlas)
+    old = policy(store, conv)
+    _, a = _stays_on_conversation(atlas)
+    assert a.type == "back" and a.source == "ai" and len(nav.requests) == 3
+    detail = {p["id"]: p for p in store.screen_detail(conv)["policies"]}
+    assert detail[old["id"]]["completes_goal"] is False
+    assert detail[old["id"]]["terminal_screen_id"] is None
+
+
+def test_unmark_when_ai_actions_are_on_another_screen(atlas_factory, store):
+    nav = _terminal_nav(resp("Liste", actions=[ai_tap(FAB)]))
+    atlas = atlas_factory(nav)
+    _, conv, _ = _learn_terminal(atlas)
+    with store.engine.begin() as conn:  # terminal elsewhere than the list
+        conn.execute(text("UPDATE policies SET terminal_screen_id = screen_id"))
+    run = _replay_until_sent(atlas)
+    a = run.next_step(obs("messages_list_3.xml"))
+    assert a.type == "tap" and a.source == "ai"
+    p = policy(store, conv)
+    assert p["completes_goal"] is False and p["terminal_screen_id"] is None
+
+
+def test_global_obstacle_still_replays_while_verifying(atlas_factory, store):
+    later = idx_of("popup_rate_app.xml", rid="button2")
+    obstacle = resp("Noter", actions=[ai_tap(later)], is_obstacle=True)
+    nav = _terminal_nav(obstacle)
+    atlas = atlas_factory(nav)
+    _learn_terminal(atlas)
+    learn_popup = atlas.start_run("d", "Autre", {})
+    learn_popup.next_step(obs("popup_rate_app.xml"))  # global policy learned
+    learn_popup.finish("aborted")
+    run = _replay_until_sent(atlas)
+    popup = run.next_step(obs("popup_rate_app.xml"))
+    assert popup.type == "tap" and popup.source == "atlas" and len(nav.requests) == 3
+    run.report(Outcome(ok=True))
+    assert run.next_step(obs("messages_list_3.xml")).type == "done"
+
+
+def test_goal_check_hint_keeps_loop_hint(atlas_factory):
+    nav = FakeNavigator(
+        [
+            conversation_resp(goal_reached=True),
+            resp(is_loading=True),  # the goal check stays pending
+            resp(is_loading=True),
+        ]
+    )
+    run = atlas_factory(nav, loop_threshold=2).start_run(
+        "d", "G {message}", {"message": "ab"}
+    )
+    run.next_step(obs("conversation_empty.xml"))
+    run.next_step(obs("conversation_filled.xml"))
+    run.next_step(obs("conversation_empty.xml"))  # recipe done: goal check
+    assert nav.requests[-1].hint == GOAL_CHECK_HINT
+    run.next_step(obs("conversation_empty.xml"))  # same screen again: loop
+    assert nav.requests[-1].hint == f"{GOAL_CHECK_HINT}; loop"

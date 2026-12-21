@@ -19,7 +19,7 @@ from adb_atlas.engine import serve
 from adb_atlas.engine.discover import HISTORY_SIZE, Discovery
 from adb_atlas.engine.observe import observe
 from adb_atlas.engine.state import Ledger, ObsContext, Pending, Recipe, Source
-from adb_atlas.knowledge.store import AtlasStore
+from adb_atlas.knowledge.store import AtlasStore, PolicyRecord
 from adb_atlas.recipe import RecipeStep
 
 if TYPE_CHECKING:
@@ -74,6 +74,7 @@ class Run(Discovery):
         # (None: not learned yet, the AI checks the screen)
         self._expecting = False
         self._expected_terminal: int | None = None
+        self._expected_policy: int | None = None  # its completes_goal is on trial
         self._content: str | None = None  # previous observation's scroll_content
         self._content_moved = False
         self._held_transition: tuple[int, RecipeStep] | None = None
@@ -199,36 +200,39 @@ class Run(Discovery):
                 same = ctx.screen_id == recipe.screen_id
                 if recipe.completes_goal or recipe.claims_goal:  # last step executed
                     self._expecting = True
-                    self._expected_terminal = (
-                        recipe.terminal if recipe.completes_goal else None
-                    )
+                    learned = recipe.completes_goal
+                    self._expected_terminal = recipe.terminal if learned else None
+                    self._expected_policy = recipe.policy_id if learned else None
                 elif same and recipe.scope == "goal" and not looping:
                     return self._extend(ctx, recipe)
             elif ctx.screen_id == recipe.screen_id:
                 return self._serve(ctx)
             else:
                 self._recipe = None  # popup or error screen: re-evaluate
-        if self._expecting and (verdict := self._verify_goal(ctx)) is not None:
-            return verdict
+        if self._expecting:  # never a blind goal replay while verifying the goal
+            return self._verify_goal(ctx, hint, looping)
         if looping:
             return self._ask(ctx, "loop")
         if ctx.screen is not None:
             policy = self._store.get_policy(self.goal, ctx.screen.id)
             if policy is not None and policy.recipe:
-                self._recipe = Recipe(
-                    policy.id,
-                    ctx.screen.id,
-                    policy.recipe,
-                    policy.completes_goal and policy.scope == "goal",
-                    "atlas",
-                    policy.scope,
-                    terminal=policy.terminal_screen_id,
-                )
-                if policy.scope == "goal":  # the flow moved on
-                    self._expecting = False
-                self._last_recipe = (policy.id, ctx.screen.id)
-                return self._serve(ctx)
+                return self._replay(ctx, policy)
         return self._ask(ctx, hint)
+
+    def _replay(self, ctx: ObsContext, policy: PolicyRecord) -> Action:
+        assert ctx.screen is not None
+        goal = policy.scope == "goal"
+        self._recipe = Recipe(
+            policy.id,
+            ctx.screen.id,
+            policy.recipe,
+            policy.completes_goal and goal,
+            "atlas",
+            policy.scope,
+            terminal=policy.terminal_screen_id,
+        )
+        self._last_recipe = (policy.id, ctx.screen.id)
+        return self._serve(ctx)
 
     # ---- serving ---------------------------------------------------------------------
 

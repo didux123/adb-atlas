@@ -41,6 +41,7 @@ class Discovery:
     _ledger: Ledger
     _expecting: bool
     _expected_terminal: int | None
+    _expected_policy: int | None
 
     def _known_screen(self, ctx: ObsContext, resp: NavigatorResponse) -> ScreenRecord:
         """Store the screen the AI just described, and the transition that led to it."""
@@ -91,18 +92,26 @@ class Discovery:
             return resp, *converted
         return self._terminal("failed", "atlas", f"invalid AI response: {hint}", ctx)
 
-    def _verify_goal(self, ctx: ObsContext) -> Action | None:
+    def _verify_goal(self, ctx: ObsContext, hint: str | None, looping: bool) -> Action:
         """A goal-completing recipe ended: Atlas, not the caller, decides done.
 
-        Known terminal screen → done without AI; another screen → None (normal
-        flow: obstacle, error...); terminal not learned yet → the AI checks.
+        A policy has ONE terminal screen, matched by screen id only (local state
+        ignored): known limitation. Terminal screen → done without AI. Elsewhere a
+        global obstacle policy may replay (closing a popup is harmless), but never
+        a goal policy, which could repeat the action (re-send): the AI checks.
         """
-        if self._expected_terminal is None:
-            return self._ask(ctx, GOAL_CHECK_HINT)
-        if ctx.screen_id == self._expected_terminal:
+        terminal = self._expected_terminal
+        if terminal is not None and ctx.screen_id == terminal:
             self._expecting = False
             return self._terminal("done", "atlas", "goal completed", ctx)
-        return None
+        if ctx.screen is not None and not looping:
+            obstacle = self._store.get_policy(self.goal, ctx.screen.id, scope="global")
+            if obstacle is not None and obstacle.recipe:
+                return self._replay(ctx, obstacle)
+        extra = "loop" if looping else hint
+        return self._ask(
+            ctx, f"{GOAL_CHECK_HINT}; {extra}" if extra else GOAL_CHECK_HINT
+        )
 
     def _ask(self, ctx: ObsContext, hint: str | None) -> Action:
         out = self._consult(ctx, hint)
@@ -125,8 +134,10 @@ class Discovery:
             recipe=serve.collapse_swipes(steps),
             scope=scope,
         )
-        if scope == "goal":
-            self._expecting = False  # the flow moved on
+        if scope == "goal" and self._expecting:  # the AI says: not reached yet
+            if self._expected_policy is not None:  # un-learn a wrong completes_goal
+                self._store.unmark_completes_goal(self._expected_policy)
+            self._expecting = False
         # this visit serves the steps as given; the stored recipe is collapsed
         self._recipe = Recipe(
             policy.id, screen_id, steps, False, "ai", scope, claims_goal=claims
