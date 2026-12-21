@@ -93,3 +93,11 @@ def test_system_prompt_state_and_required_fields():
         "text_template",
     ):
         assert kw in system
+
+
+def test_system_prompt_defines_swipe_as_finger_direction():
+    system = build_messages(make_req(), vision=False)[0]["content"]
+    assert (
+        'direction the FINGER moves: "up" scrolls content to reveal items further down'
+        in system
+    )

@@ -6,6 +6,7 @@ executes the actions itself.
 
 from __future__ import annotations
 
+import io
 import posixpath
 import re
 import time
@@ -18,7 +19,12 @@ from adb_atlas.screen.parse import InvalidDump, local_state, parse_dump
 from adb_atlas.screen.selector import resolve_selector
 
 REMOTE_DIR = "/sdcard/Pictures/AdbAtlas"
+_PNG_MAGIC = b"\x89PNG\r\n\x1a\n"
 _VERSION = re.compile(r"versionName=(\S+)")
+
+
+class _TypeFailed(Exception):
+    pass
 
 
 class AdbDriver:
@@ -34,6 +40,7 @@ class AdbDriver:
         self._device = device
         self._sleep = sleep
         self._clock = clock
+        self._versions: dict[str, str | None] = {}
 
     @property
     def device(self) -> Any:
@@ -61,6 +68,23 @@ class AdbDriver:
         fp = compute_fingerprint(root, package, activity, size)
         return (fp.key, local_state(root))
 
+    def _app_version(self, package: str) -> str | None:
+        if package not in self._versions:
+            match = _VERSION.search(self._shell("dumpsys", "package", package))
+            self._versions[package] = match.group(1) if match else None
+        return self._versions[package]
+
+    @staticmethod
+    def _png(data: bytes | None) -> bytes | None:
+        if not data or data.startswith(_PNG_MAGIC):
+            return data
+        from PIL import Image
+
+        buf = io.BytesIO()
+        with Image.open(io.BytesIO(data)) as image:
+            image.convert("RGB").save(buf, format="PNG")
+        return buf.getvalue()
+
     def observe(self, settle_timeout: float = 5.0) -> Observation:
         d = self.device
         size = tuple(d.window_size())
@@ -78,14 +102,11 @@ class AdbDriver:
             if self._clock() >= deadline:
                 break
             self._sleep(0.3)
-        shot = d.screenshot(format="raw")
+        shot = self._png(d.screenshot(format="raw"))
         locale = self._shell("getprop", "persist.sys.locale") or self._shell(
             "getprop", "ro.product.locale"
         )
-        version = None
-        if package:
-            match = _VERSION.search(self._shell("dumpsys", "package", package))
-            version = match.group(1) if match else None
+        version = self._app_version(package) if package else None
         return Observation(
             ui_dump=xml,
             screenshot=shot,
@@ -101,6 +122,8 @@ class AdbDriver:
     def execute(self, action: Action) -> Outcome:
         try:
             self._execute(action)
+        except _TypeFailed as e:
+            return Outcome(ok=False, error=str(e))
         except Exception as e:  # noqa: BLE001  # any device failure is reported, never raised
             return Outcome(ok=False, error=str(e) or type(e).__name__)
         return Outcome(ok=True)
@@ -132,14 +155,15 @@ class AdbDriver:
         w, h = self.device.window_size()
         cx, cy = w // 2, h // 2
         dx, dy = int(w * 0.3), int(h * 0.2)
-        # the finger moves in the given direction
+        # "direction" is the direction the FINGER moves (see Action.direction,
+        # AiAction.direction and the navigator system prompt)
         x1, y1, x2, y2 = {
             "up": (cx, cy + dy, cx, cy - dy),
             "down": (cx, cy - dy, cx, cy + dy),
             "left": (cx + dx, cy, cx - dx, cy),
             "right": (cx - dx, cy, cx + dx, cy),
         }[direction]
-        self.device.swipe(x1, y1, x2, y2)
+        self.device.swipe(x1, y1, x2, y2, 0.3)
 
     def _execute(self, a: Action) -> None:
         d = self.device
@@ -152,7 +176,11 @@ class AdbDriver:
             point = self._point(a)
             if point is not None:
                 d.click(*point)  # focus the field
-            d.send_keys(a.text or "", clear=True)
+            try:
+                d.send_keys(a.text or "", clear=True)
+            except Exception as e:  # noqa: BLE001
+                # never echo the message: it could contain the typed (secret) text
+                raise _TypeFailed(f"type_text failed: {type(e).__name__}") from None
         elif a.type == "swipe":
             if a.direction is None:
                 raise ValueError("swipe: no direction")

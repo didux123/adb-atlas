@@ -79,6 +79,7 @@ class Action(BaseModel):
     target: Target | None = None
     text: str | None = None
     package: str | None = None
+    # swipe: the direction the FINGER moves ("up" reveals items further down a list)
     direction: Literal["up", "down", "left", "right"] | None = None
     file_var: str | None = None
     file_path: str | None = None

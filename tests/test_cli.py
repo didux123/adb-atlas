@@ -3,7 +3,7 @@ from pathlib import Path
 import pytest
 from typer.testing import CliRunner
 
-from adb_atlas import Atlas, AtlasConfig, File, Outcome, Secret
+from adb_atlas import Atlas, AtlasConfig, File, Outcome, RunFinishedError, Secret
 from adb_atlas import cli as cli_mod
 from adb_atlas.ai.schema import AiAction, NavigatorResponse
 from adb_atlas.cli import app, parse_vars
@@ -67,6 +67,8 @@ class StubRun:
         self.reports.append(outcome)
 
     def finish(self, status):
+        if self.finished and self.finished != status:
+            raise RunFinishedError("already finished")
         self.finished = status
 
 
@@ -74,6 +76,7 @@ class StubAtlas:
     def __init__(self, run):
         self.run = run
         self.started = None
+        self.max_steps = None
 
     def start_run(self, device_id, goal, variables):
         self.started = (device_id, goal, dict(variables))
@@ -104,7 +107,11 @@ def stubs(monkeypatch):
         run = StubRun(actions)
         atlas = StubAtlas(run)
         driver = StubDriver()
-        monkeypatch.setattr(cli_mod, "make_atlas", lambda: atlas)
+        monkeypatch.setattr(
+            cli_mod,
+            "make_atlas",
+            lambda max_steps=None: (setattr(atlas, "max_steps", max_steps), atlas)[1],
+        )
         monkeypatch.setattr(cli_mod, "make_driver", lambda serial: driver)
         monkeypatch.setattr(cli_mod, "_sleep", lambda s: None)
         return atlas, run, driver
@@ -168,6 +175,29 @@ def test_ctrl_c_aborts_cleanly(stubs):
     _, run, _ = stubs([KeyboardInterrupt()])
     r = invoke()
     assert run.finished == "aborted" and r.exit_code == 130
+
+
+def test_exception_aborts_run_and_exits_1(stubs):
+    _, run, _ = stubs([RuntimeError("boom")])
+    r = invoke()
+    assert r.exit_code == 1 and run.finished == "aborted" and "boom" in r.output
+
+
+def test_observe_exception_aborts_run(stubs):
+    _, run, driver = stubs([act("done")])
+    driver.observe = lambda: (_ for _ in ()).throw(OSError("adb gone"))
+    r = invoke()
+    assert r.exit_code == 1 and run.finished == "aborted"
+
+
+def test_max_steps_passed(stubs):
+    atlas, _, _ = stubs([act("done")])
+    assert invoke("--max-steps", "7").exit_code == 0
+    assert atlas.max_steps == 7
+
+
+def test_double_at_is_literal():
+    assert parse_vars(["msg=@@bob"], [])["msg"] == "@bob"
 
 
 def test_bad_var_exits_2(stubs):
@@ -278,7 +308,7 @@ def test_full_run_ends_in_done(monkeypatch, store):
                 self.stage = 2
 
     phone = Phone()
-    monkeypatch.setattr(cli_mod, "make_atlas", lambda: atlas)
+    monkeypatch.setattr(cli_mod, "make_atlas", lambda max_steps=None: atlas)
     monkeypatch.setattr(
         cli_mod,
         "make_driver",

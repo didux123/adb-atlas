@@ -52,7 +52,10 @@ class AiAction(BaseModel):
         | None
     ) = None
     text_template: str | None = None
-    direction: Literal["up", "down", "left", "right"] | None = None
+    direction: Literal["up", "down", "left", "right"] | None = Field(
+        default=None,
+        description='swipe "direction" is the direction the FINGER moves: "up" scrolls content to reveal items further down a list/feed; "down" reveals items above (back to top / pull to refresh); "left"/"right" move horizontal pagers and carousels.',
+    )
     package: str | None = None
     file_var: str | None = None
     missing: MissingVariable | None = None

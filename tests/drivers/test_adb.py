@@ -150,13 +150,15 @@ def test_observe_timeout_returns_last_dump():
         read_fixture("conversation_empty.xml"),
         read_fixture("conversation_filled.xml"),
     ]
-    dev = FakeDevice(dumps=xs * 50)
+    dev = FakeDevice(dumps=xs * 50)  # alternates: never stable
     ticks = iter(range(1000))
     d = AdbDriver(
-        "s", device=dev, sleep=lambda s: None, clock=lambda: next(ticks) * 1.0
+        "s", device=dev, sleep=lambda s: None, clock=lambda: float(next(ticks))
     )
     obs = d.observe(settle_timeout=3)
-    assert obs.ui_dump in xs
+    # clock: deadline = 0 + 3; reads 1, 2, 3 -> stops at the third dump
+    assert sum(c == ("dump_hierarchy",) for c in dev.calls) == 3
+    assert obs.ui_dump == xs[0]  # the third (last) dump served
 
 
 def test_observe_fills_fields():
@@ -175,3 +177,40 @@ def test_observe_fills_fields():
 def test_observe_locale_fallback():
     dev = FakeDevice(shell_out={"ro.product.locale": "en-US"})
     assert driver(dev).observe().locale == "en-US"
+
+
+def test_type_text_failure_never_echoes_text(fake_device):
+    fake_device.fail_on = "send_keys"
+    out = driver(fake_device).execute(
+        Action(type="type_text", text="s3cr3t", target=T_EDIT, source="atlas")
+    )
+    assert out.error == "type_text failed: RuntimeError"
+    assert "s3cr3t" not in out.error and "exploded" not in out.error
+
+
+def test_app_version_cached_per_package():
+    dev = FakeDevice(shell_out={"dumpsys package": "versionName=1.2\n"})
+    d = driver(dev)
+    assert d.observe().app_version == "1.2"
+    assert d.observe().app_version == "1.2"
+    assert sum(c[0] == "shell" and "dumpsys" in str(c) for c in dev.calls) == 1
+
+
+def test_screenshot_normalised_to_png():
+    import io
+
+    from PIL import Image
+
+    dev = FakeDevice()
+    buf = io.BytesIO()
+    Image.new("RGB", (8, 8), "red").save(buf, format="JPEG")
+    dev.screenshot = lambda format=None: buf.getvalue()
+    shot = driver(dev).observe().screenshot
+    assert shot.startswith(b"\x89PNG")
+
+
+def test_swipe_default_duration(fake_device):
+    calls = []
+    fake_device.swipe = lambda *a: calls.append(a)
+    driver(fake_device).execute(Action(type="swipe", direction="up", source="atlas"))
+    assert calls[0][4] == 0.3

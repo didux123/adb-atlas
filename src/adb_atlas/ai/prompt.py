@@ -45,6 +45,7 @@ new variables are now available.
 - Required fields per action type: tap / long_press: element_index or rel_point; \
 type_text: element_index + text_template; swipe: direction; launch_app: package; \
 push_file: file_var; need_variable: missing; back / home / wait: nothing.
+- swipe "direction" is the direction the FINGER moves: "up" scrolls content to reveal items further down a list/feed; "down" reveals items above (back to top / pull to refresh); "left"/"right" move horizontal pagers and carousels.
 - Use "field_role" to say what a field is for (e.g. recipient, message body).
 """
 

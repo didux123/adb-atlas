@@ -10,8 +10,9 @@ from typing import Annotated, Any
 
 import typer
 
-from adb_atlas.atlas import Atlas
+from adb_atlas.atlas import Atlas, AtlasConfig
 from adb_atlas.contract import Action, File, Secret, VariableValue
+from adb_atlas.engine.run import RunFinishedError
 from adb_atlas.knowledge.store import upgrade
 
 app = typer.Typer(
@@ -25,8 +26,11 @@ _sleep = time.sleep
 _NAME = re.compile(r"^[A-Za-z0-9_][A-Za-z0-9_.-]*$")
 
 
-def make_atlas() -> Atlas:
-    return Atlas.from_env()
+def make_atlas(max_steps: int | None = None) -> Atlas:
+    config = AtlasConfig.from_env()
+    if max_steps is not None:
+        config.max_steps = max_steps
+    return Atlas(config)
 
 
 def make_driver(serial: str) -> Any:
@@ -46,7 +50,9 @@ def parse_vars(variables: list[str], secrets: list[str]) -> dict[str, VariableVa
     out: dict[str, VariableValue] = {}
     for raw in variables:
         key, value = _split(raw, "--var")
-        if value.startswith("@"):
+        if value.startswith("@@"):
+            out[key] = value[1:]  # "@@bob" is the literal "@bob"
+        elif value.startswith("@"):
             path = value[1:]
             if not Path(path).is_file():
                 raise typer.BadParameter(f"file not found: {path}", param_hint="--var")
@@ -79,10 +85,17 @@ def run(
     device: Annotated[str, typer.Option(help="ADB serial")],
     goal: Annotated[str, typer.Option(help="Goal, may use {variables}")],
     var: Annotated[
-        list[str] | None, typer.Option("--var", help="k=v, or k=@/path for a file")
+        list[str] | None,
+        typer.Option(
+            "--var",
+            help="k=v; k=@/path sends a file; start a value with @@ for a literal @",
+        ),
     ] = None,
     secret: Annotated[
         list[str] | None, typer.Option("--secret", help="k=v, never logged")
+    ] = None,
+    max_steps: Annotated[
+        int | None, typer.Option("--max-steps", help="Step limit (engine default)")
     ] = None,
     app_package: Annotated[
         str | None, typer.Option("--app", help="Package to launch first")
@@ -90,7 +103,7 @@ def run(
 ) -> None:
     """Drive the phone until Atlas says the goal is reached."""
     variables = parse_vars(var or [], secret or [])
-    atlas = make_atlas()
+    atlas = make_atlas(max_steps)
     driver = make_driver(device)
     run_ = atlas.start_run(device, goal, variables)
     code = 0
@@ -118,9 +131,16 @@ def run(
                 break
             run_.report(driver.execute(action))  # a wait sleeps inside execute
     except KeyboardInterrupt:
-        run_.finish("aborted")
         typer.echo("aborted")
         code = 130
+    except Exception as e:  # noqa: BLE001  # keep the run from staying "running"
+        typer.echo(f"error: {type(e).__name__}: {e}", err=True)
+        code = 1
+    finally:
+        try:
+            run_.finish("aborted")  # no-op/raises if already finished
+        except RunFinishedError:
+            pass
     if code:
         raise typer.Exit(code)
 
