@@ -256,3 +256,93 @@ def test_transition_survives_ai_loading(atlas_factory, store):
     assert [(t["from_screen"], t["to_screen"]) for t in transitions] == [
         (tap.screen_id, conv.screen_id)
     ]
+
+
+# ---- N-1: loops of exempt steps are caught and stuck policies penalised -----------
+
+
+def test_swipe_loop_is_not_stored_forever(atlas_factory, store):
+    swipe = resp("Liste", actions=[AiAction(type="swipe", direction="up")])
+    nav = FakeNavigator(lambda req: swipe)
+    atlas = atlas_factory(nav, max_steps=10)
+    calls = []
+    for device in ("d0", "d1", "d2"):
+        before = len(nav.requests)
+        run = atlas.start_run(device, "G", {})
+        while run.status == "running":
+            a = run.next_step(obs("messages_list_3.xml"))
+            if a.type == "swipe":
+                run.report(Outcome(ok=True))
+        assert a.type == "failed" and a.reason == "max_steps"
+        calls.append(len(nav.requests) - before)
+    assert all(n > 0 for n in calls)  # every run had to ask the AI again
+    assert any(r.hint == "loop" for r in nav.requests)
+    policies = _policies(store, store.app_graph(MESSAGING)[0][0].id)
+    active = [p for p in policies if p["active"]]
+    assert len(active) <= 1
+    # never a long all-swipe recipe: the loop guard stops extension at the threshold
+    assert all(len(p["recipe"]) < 3 for p in policies)
+    assert active == [] or active[0]["failure"] >= 1
+    assert policies[0]["active"] is False
+
+
+def test_stuck_replayed_policy_is_deactivated(atlas_factory, store):
+    # a stored 2-swipe policy that never gets anywhere: two failed runs deactivate it
+    nav = FakeNavigator(
+        lambda req: resp("Liste", actions=[AiAction(type="swipe", direction="up")] * 2)
+    )
+    atlas = atlas_factory(nav, max_steps=2)
+    for device in ("d0", "d1"):
+        run = atlas.start_run(device, "G", {})
+        run.next_step(obs("messages_list_3.xml"))
+        run.report(Outcome(ok=True))
+        run.next_step(obs("messages_list_3.xml"))
+        run.report(Outcome(ok=True))
+        assert run.next_step(obs("messages_list_3.xml")).reason == "max_steps"
+    assert len(nav.requests) == 1  # run d1 replayed without the AI
+    [policy] = _policies(store, store.app_graph(MESSAGING)[0][0].id)
+    assert policy["failure"] == 2 and policy["active"] is False
+    run = atlas.start_run("d2", "G", {})
+    run.next_step(obs("messages_list_3.xml"))
+    assert len(nav.requests) == 2  # a later run asks the AI again
+
+
+def test_scroll_to_find_then_tap_is_learned(atlas_factory, store):
+    julien30 = idx_of("messages_list_30.xml", text="Julien")
+    nav = FakeNavigator(
+        [
+            resp("Liste", actions=[AiAction(type="swipe", direction="up")]),
+            resp("Liste", actions=[AiAction(type="swipe", direction="up")]),
+            resp("Liste", actions=[ai_tap(julien30)]),
+        ]
+    )
+    atlas = atlas_factory(nav)
+    pages = ["messages_list_3.xml", "messages_list_3.xml", "messages_list_30.xml"]
+    for device in ("d1", "d2"):
+        run = atlas.start_run(device, "Ouvrir {contact}", {"contact": "Julien"})
+        actions = []
+        for page in pages:
+            actions.append(run.next_step(obs(page)))
+            run.report(Outcome(ok=True))
+        assert [a.type for a in actions] == ["swipe", "swipe", "tap"]
+        run.finish("aborted")
+    assert len(nav.requests) == 3  # run d2 replayed everything
+    [policy] = _policies(store, actions[0].screen_id)
+    assert [s["type"] for s in policy["recipe"]] == ["swipe", "swipe", "tap"]
+    assert policy["failure"] == 0
+
+
+# ---- N-2: redaction never touches indexes, ids or bounds --------------------------
+
+
+def test_numeric_secret_redacts_values_only():
+    from adb_atlas.engine.serve import elements
+    from adb_atlas.screen.parse import parse_dump
+
+    xml = read_fixture("messages_list_3.xml").replace("09:41", "12")
+    lines = elements(parse_dump(xml), {"a": Secret("12"), "b": Secret("1080")})
+    by_index = {line.split(" ", 1)[0]: line for line in lines}
+    assert by_index["#12"].startswith('#12 TextView text="Marie"')
+    assert "[180,560,800,620]" in by_index["#12"]
+    assert "[0,530,1080,730]" in by_index["#10"]
+    assert 'text="***"' in by_index["#9"]

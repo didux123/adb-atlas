@@ -76,6 +76,7 @@ class Run(Discovery):
         # only goal-scoped policies may complete a goal (never global obstacles)
         self._last_executed_goal_policy: int | None = None
         self._transition_from: tuple[int, RecipeStep] | None = None
+        self._last_recipe_policy: int | None = None  # last recipe started this run
         self._held_transition: tuple[int, RecipeStep] | None = None
 
     # ---- public API ------------------------------------------------------------------
@@ -83,7 +84,7 @@ class Run(Discovery):
     def next_step(self, obs: Observation) -> Action:
         self._check_open()
         if self._steps >= self._config.max_steps:
-            return self._terminal("failed", "atlas", "max_steps")
+            return self._terminal("failed", "atlas", "max_steps", penalise=True)
         try:
             root = parse_dump(obs.ui_dump)
         except InvalidDump:
@@ -139,7 +140,8 @@ class Run(Discovery):
         if self._transition_from is not None and ctx.screen is not None:
             self._record_transition(ctx.screen.id)
         exempt = pending is not None and pending.step.type in NO_CHANGE_TYPES
-        if ctx.ident == self._ident and ctx.state == self._state and not exempt:
+        # whatever the step type: an exempt swipe must not hide a loop
+        if ctx.ident == self._ident and ctx.state == self._state:
             self._streak += 1
         else:
             self._streak = 1
@@ -174,18 +176,20 @@ class Run(Discovery):
 
     def _decide(self, ctx: ObsContext, hint: str | None) -> Action:
         recipe = self._recipe
+        looping = self._streak >= self._config.loop_threshold
         if recipe is not None:
             if recipe.pos >= len(recipe.steps):
                 self._recipe = None
                 if recipe.completes_goal:  # still active ⇒ last step was executed
                     return self._terminal("done", "atlas", "goal completed", ctx)
-                if ctx.screen_id == recipe.screen_id and recipe.scope == "goal":
+                same = ctx.screen_id == recipe.screen_id
+                if same and recipe.scope == "goal" and not looping:
                     return self._extend(ctx, recipe)
             elif ctx.screen_id == recipe.screen_id:
                 return self._serve(ctx)
             else:
                 self._recipe = None  # popup or error screen: re-evaluate
-        if self._streak >= self._config.loop_threshold:
+        if looping:
             return self._ask(ctx, "loop")
         if ctx.screen is not None:
             policy = self._store.get_policy(self.goal, ctx.screen.id)
@@ -198,6 +202,7 @@ class Run(Discovery):
                     "atlas",
                     policy.scope,
                 )
+                self._last_recipe_policy = policy.id
                 return self._serve(ctx)
         return self._ask(ctx, hint)
 
@@ -289,7 +294,18 @@ class Run(Discovery):
         source: Source,
         reason: str,
         ctx: ObsContext | None = None,
+        *,
+        penalise: bool = False,
     ) -> Action:
+        """Return done/failed and end the run.
+
+        `penalise`: the run got stuck (max_steps, impossible), so the last recipe
+        started in this run takes a failure and a stuck policy gets deactivated.
+        """
+        if penalise and self._last_recipe_policy is not None:
+            self._store.record_policy_failure(
+                self._last_recipe_policy, self._config.max_consecutive_failures
+            )
         action = Action(
             type=status,
             source=source,

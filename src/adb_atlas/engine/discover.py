@@ -37,6 +37,7 @@ class Discovery:
     _last_executed_goal_policy: int | None
     _transition_from: tuple[int, RecipeStep] | None
     _held_transition: tuple[int, RecipeStep] | None
+    _last_recipe_policy: int | None
 
     def _known_screen(self, ctx: ObsContext, resp: NavigatorResponse) -> ScreenRecord:
         """Store the screen the AI just described, and the transition that led to it."""
@@ -71,7 +72,9 @@ class Discovery:
                     Action(type="wait", source="ai", reason="loading"), ctx
                 )
             if resp.impossible_reason:
-                return self._terminal("failed", "ai", resp.impossible_reason, ctx)
+                return self._terminal(
+                    "failed", "ai", resp.impossible_reason, ctx, penalise=True
+                )
             if resp.goal_reached and not resp.actions:
                 if self._last_executed_goal_policy is not None:
                     self._store.mark_completes_goal(self._last_executed_goal_policy)
@@ -105,6 +108,7 @@ class Discovery:
             completes_goal=completes,
         )
         self._recipe = Recipe(policy.id, screen_id, steps, completes, "ai", scope)
+        self._last_recipe_policy = policy.id
 
     def _repair(self, ctx: ObsContext) -> Action:
         """No selector of the current step resolves: re-identify with the AI."""

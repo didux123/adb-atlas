@@ -6,7 +6,7 @@ import hashlib
 import re
 import xml.etree.ElementTree as ET
 from collections import Counter
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from dataclasses import dataclass, field
 
 SYSTEMUI_PACKAGE = "com.android.systemui"
@@ -177,17 +177,24 @@ _FLAGS = (
 )  # fmt: skip
 
 
-def compact_elements(root: UiNode) -> list[str]:
-    """One line per interactive or text-bearing node, for prompts."""
+def compact_elements(
+    root: UiNode, redact: Callable[[str], str] | None = None
+) -> list[str]:
+    """One line per interactive or text-bearing node, for prompts.
+
+    `redact`, when given, rewrites text and description values only (never the
+    index, ids or bounds), e.g. to hide secret values.
+    """
+    clean = redact or (lambda value: value)
     lines: list[str] = []
     for n in iter_nodes(root):
         if not (_is_interactive(n) or n.text or n.content_desc):
             continue
         parts = [f"#{n.index}", _short_class(n.class_name)]
         if n.text:
-            parts.append(f"text={_quote('•••' if n.password else n.text)}")
+            parts.append(f"text={_quote('•••' if n.password else clean(n.text))}")
         if n.content_desc:
-            parts.append(f"desc={_quote(n.content_desc)}")
+            parts.append(f"desc={_quote(clean(n.content_desc))}")
         if n.resource_id:
             parts.append(f"id={_quote(n.resource_id)}")
         x1, y1, x2, y2 = n.bounds

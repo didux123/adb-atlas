@@ -5,7 +5,7 @@ from __future__ import annotations
 import io
 import os
 import re
-from collections.abc import Mapping
+from collections.abc import Callable, Mapping
 from typing import Any
 
 from PIL import Image
@@ -87,12 +87,13 @@ def masked_action(
     return data
 
 
-def redact_secrets(
-    lines: list[str], variables: Mapping[str, VariableValue]
-) -> list[str]:
-    """Hide Secret values (whole token, case-insensitive, len >= 2) in element lines.
+def secret_redactor(
+    variables: Mapping[str, VariableValue],
+) -> Callable[[str], str] | None:
+    """Replace Secret values (whole token, case-insensitive, len >= 2) by `***`.
 
-    Known limitation: the screenshot pixels may still show a typed secret.
+    Applied to on-screen text/description values only. Known limitation: the
+    screenshot pixels may still show a typed secret.
     """
     values = sorted(
         {v.reveal() for v in variables.values() if isinstance(v, Secret)},
@@ -101,15 +102,15 @@ def redact_secrets(
     )
     values = [v for v in values if len(v) >= 2]
     if not values:
-        return lines
+        return None
     alts = "|".join(re.escape(v) for v in values)
     pattern = re.compile(rf"(?<!\w)(?:{alts})(?!\w)", re.IGNORECASE)
-    return [pattern.sub(MASK, line) for line in lines]
+    return lambda value: pattern.sub(MASK, value)
 
 
 def elements(root: UiNode, variables: Mapping[str, VariableValue]) -> list[str]:
     """Compact element lines for the AI and the atlas, secrets redacted."""
-    return redact_secrets(compact_elements(root), variables)
+    return compact_elements(root, secret_redactor(variables))
 
 
 # ---- targets ---------------------------------------------------------------------
