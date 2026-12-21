@@ -1,0 +1,74 @@
+import threading
+
+import pytest
+from sqlalchemy import func, select, text
+
+from adb_atlas.knowledge.models import Screen, ScreenFingerprint
+from adb_atlas.recipe import RecipeStep
+from adb_atlas.screen.fingerprint import Fingerprint
+
+pytestmark = pytest.mark.postgres
+
+KW = {
+    "name": "L",
+    "description": "",
+    "is_obstacle": False,
+    "thumbnail": None,
+    "elements": [],
+    "locale": "fr",
+    "app_version": "1",
+}
+
+
+def test_concurrent_upsert_creates_one_screen(pg_store):
+    fp = Fingerprint("k-concurrent", frozenset({"a", "b"}), False)
+    n = 8
+    barrier = threading.Barrier(n)
+    ids: list[int] = []
+    errors: list[BaseException] = []
+
+    def work():
+        try:
+            barrier.wait()
+            ids.append(pg_store.upsert_screen(fp, "com.m", ".Main", **KW).id)
+        except BaseException as exc:  # noqa: BLE001
+            errors.append(exc)
+
+    threads = [threading.Thread(target=work) for _ in range(n)]
+    for t in threads:
+        t.start()
+    for t in threads:
+        t.join()
+    assert not errors
+    assert len(ids) == n and len(set(ids)) == 1
+    with pg_store._sessions() as s:
+        assert s.scalar(select(func.count()).select_from(ScreenFingerprint)) == 1
+        assert s.scalar(select(func.count()).select_from(Screen)) == 1  # no orphan
+
+
+def test_partial_unique_index_and_policies(pg_store):
+    fp = Fingerprint("k-pol", frozenset({"a"}), False)
+    sc = pg_store.upsert_screen(fp, "com.m", None, **KW)
+    a = pg_store.save_policy(
+        goal="G", screen_id=sc.id, recipe=[RecipeStep(type="back")], scope="goal"
+    )
+    b = pg_store.save_policy(
+        goal="G", screen_id=sc.id, recipe=[RecipeStep(type="home")], scope="goal"
+    )
+    assert pg_store.get_policy("G", sc.id).id == b.id and a.id != b.id
+    with pg_store._sessions() as s:
+        idx = s.execute(
+            text("SELECT indexdef FROM pg_indexes WHERE indexname='uq_policies_active'")
+        ).scalar()
+    assert "WHERE" in idx and "coalesce" in idx.lower()
+
+
+def test_notify_and_jsonb(pg_store):
+    pg_store.notify("screen", {"id": 1})
+    with pg_store._sessions() as s:
+        typ = s.execute(
+            text(
+                "SELECT data_type FROM information_schema.columns WHERE table_name='screens' AND column_name='elements'"
+            )
+        ).scalar()
+    assert typ == "jsonb"
