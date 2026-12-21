@@ -44,6 +44,17 @@ GOAL_CHECK_HINT = "the steps meant to reach the goal were executed — is it rea
 ALREADY_SERVED_HINT = (
     "this screen's recipe was already executed in this run (see history)"
 )
+NOT_DISMISSAL = (
+    "is_obstacle ignored: not a dismissal (only tap/long_press/back/wait, "
+    f"at most {serve.MAX_DISMISS_STEPS} steps): goal scope"
+)
+
+
+def is_dismissal(resp: NavigatorResponse, steps: list[RecipeStep]) -> bool:
+    """An answer learned as a global obstacle recipe (task 19): the AI says
+    obstacle AND its steps only dismiss. Otherwise it is a goal answer, even on a
+    screen stored as an obstacle (that flag is kept as the AI first described it)."""
+    return resp.is_obstacle and serve.dismissal_only(steps)
 
 
 @dataclass
@@ -168,7 +179,10 @@ class Discovery:
                 )
                 hint, failure = verdict.hint, verdict.failure
                 continue
-            self._log_ai_call(req, resp, "ok", None, step_idx, started)
+            note = None  # an obstacle answer downgraded to goal scope is logged
+            if not isinstance(verdict, Action) and resp.is_obstacle:
+                note = None if is_dismissal(resp, verdict[1]) else NOT_DISMISSAL
+            self._log_ai_call(req, resp, "ok", note, step_idx, started)
             return verdict
         return self._terminal("failed", "atlas", failure, ctx)
 
@@ -324,7 +338,7 @@ class Discovery:
         served for this visit only, never stored over the policy. `serve_only`
         (R1): never stored either.
         """
-        scope = "global" if resp.is_obstacle else "goal"
+        scope = "global" if is_dismissal(resp, steps) else "goal"
         # completes_goal is learned only once the resulting screen proves it
         claims = resp.goal_reached and scope == "goal"  # obstacles never complete
         existing: PolicyRecord | None = None
@@ -337,7 +351,7 @@ class Discovery:
         policy_id: int | None = None
         if not serve_only and self._instance_ok(nodes, ctx):
             policy = self._store.save_policy(
-                goal=None if resp.is_obstacle else self.goal,
+                goal=None if scope == "global" else self.goal,
                 screen_id=screen_id,
                 recipe=self._stored_steps(steps),
                 scope=scope,
@@ -383,15 +397,23 @@ class Discovery:
             return out
         resp, steps, fresh = out
         screen = self._known_screen(ctx, resp)
+        obstacle = is_dismissal(resp, steps)
+        if recipe.scope == "global" and not obstacle:
+            # task 19: a goal answer on an obstacle screen (e.g. the dialog is
+            # gone but the screen still matches its fingerprint) is served for
+            # this visit only: never merged into, nor stored as, the global
+            # recipe (it would replay a goal action for every goal)
+            self._start_ai_recipe(ctx, screen.id, resp, steps, serve_only=True)
+            return self._serve(ctx, fresh)
         offset = (
             None
-            if resp.is_obstacle  # an obstacle never merges into the goal policy
+            if obstacle  # an obstacle never merges into the goal policy
             else serve.merge_offset(recipe.steps, steps, fresh, recipe.pos)
         )
         if offset is None:  # replace (or, for an obstacle, add a global policy)
             # a serve-only recipe stays serve-only (R1: never overwrite the
             # first-visit recipe); an obstacle answer is a separate policy
-            serve_only = recipe.serve_only and not resp.is_obstacle
+            serve_only = recipe.serve_only and not obstacle
             self._start_ai_recipe(ctx, screen.id, resp, steps, serve_only=serve_only)
             return self._serve(ctx, fresh)
         recipe.steps = serve.merge_selectors(recipe.steps, steps, offset)
@@ -410,6 +432,9 @@ class Discovery:
         """
         recipe.check_instance = False  # the AI just decided on this very screen
         goal = recipe.scope == "goal"  # a global obstacle never has templates
+        if not goal and not serve.dismissal_only(recipe.steps):
+            recipe.policy_id = None  # never store a goal action as an obstacle
+            return
         nodes = (
             self._goal_instance(ctx, recipe.instance, resp, recipe.steps)
             if goal
@@ -439,7 +464,7 @@ class Discovery:
             return out
         resp, steps, fresh = out
         screen = self._known_screen(ctx, resp)
-        if resp.is_obstacle:
+        if is_dismissal(resp, steps):
             self._start_ai_recipe(ctx, screen.id, resp, steps)
             return self._serve(ctx, fresh)
         offset = len(recipe.steps)

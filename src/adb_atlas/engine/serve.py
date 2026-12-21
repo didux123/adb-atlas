@@ -6,7 +6,7 @@ import io
 import json
 import os
 import re
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Mapping, Sequence
 from typing import Any
 
 from PIL import Image
@@ -171,6 +171,19 @@ def recipe_variables(steps: list[RecipeStep]) -> set[str]:
 
 
 # ---- replay ----------------------------------------------------------------------
+
+
+# a global obstacle recipe only dismisses (task 19): these step types, at most
+# MAX_DISMISS_STEPS of them; anything else is a goal action (never global)
+DISMISS_TYPES = frozenset({"tap", "long_press", "back", "wait"})
+MAX_DISMISS_STEPS = 2
+
+
+def dismissal_only(steps: Sequence[RecipeStep]) -> bool:
+    """A recipe fit for a global obstacle: 1-2 tap/long_press/back/wait steps."""
+    return 0 < len(steps) <= MAX_DISMISS_STEPS and all(
+        step.type in DISMISS_TYPES for step in steps
+    )
 
 
 def proven(policy: PolicyRecord) -> bool:

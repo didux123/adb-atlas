@@ -84,6 +84,8 @@ class Replays:
             return False
         if self._instance_mismatch(policy, ctx) is not None:
             return False
+        if policy.scope == "global" and not serve.dismissal_only(policy.recipe):
+            return False  # task 19: an obstacle recipe only dismisses
         if policy.scope == "global" and not (
             serve.recipe_variables(policy.recipe) <= self._variables.keys()
         ):
