@@ -70,39 +70,41 @@ def resolve_selector(
 ) -> UiNode | None:
     """Find the node a selector designates, or None. Never raises."""
     nodes = list(iter_nodes(root))
+    templated = any(_TEMPLATE.search(v) for v in (sel.text, sel.content_desc) if v)
     try:
         text, desc = _rendered(sel, variables)
-        renderable = True
     except KeyError:
+        if templated:
+            return None  # a templated selector without its variable designates nothing
         text = desc = None
-        renderable = False
     has_text = bool(sel.text or sel.content_desc)
+    strict = templated  # templated selectors must verify text at every stage
 
     # 1. resource id (language independent)
     if sel.resource_id:
         cands = [n for n in nodes if n.resource_id == sel.resource_id]
-        if len(cands) == 1:
+        if strict:
+            cands = [n for n in cands if _text_matches(n, text, desc)]
+        elif len(cands) == 1:
             return cands[0]
+        elif cands and has_text:
+            cands = [n for n in cands if _text_matches(n, text, desc)] or cands
+        if len(cands) > 1 and sel.structural_path:
+            cands = [n for n in cands if structural_path(n) == sel.structural_path] or cands
         if cands:
-            if has_text and renderable:
-                filtered = [n for n in cands if _text_matches(n, text, desc)]
-                cands = filtered or cands
-            if len(cands) > 1 and sel.structural_path:
-                same = [n for n in cands if structural_path(n) == sel.structural_path]
-                cands = same or cands
             return cands[0]
 
     # 2. structural path
     if sel.structural_path:
         for n in nodes:
-            if structural_path(n) == sel.structural_path:
+            if structural_path(n) == sel.structural_path and (
+                not strict or _text_matches(n, text, desc)
+            ):
                 return n
 
     # 3. text / description, only when language-safe
-    if has_text and renderable:
-        templated = any(_TEMPLATE.search(v) for v in (sel.text, sel.content_desc) if v)
-        if templated or sel.locale is None or sel.locale == locale:
-            for n in nodes:
-                if _text_matches(n, text, desc):
-                    return n
+    if has_text and (templated or sel.locale is None or sel.locale == locale):
+        for n in nodes:
+            if _text_matches(n, text, desc):
+                return n
     return None

@@ -111,3 +111,31 @@ def test_resource_id_ambiguity_falls_back_to_structural_path():
     sel = build_selector(names[1], {}, "fr-FR").model_copy(update={"text": "Inconnu"})
     # text matches nothing: ambiguous ids; paths are identical, so first in preorder wins
     assert resolve_selector(sel, root, {}, "fr-FR").index == names[0].index
+
+
+def _paul_selector(root):
+    paul = next(n for n in iter_nodes(root) if n.text == "Paul")
+    return build_selector(paul, {"contact": "Paul"}, "fr-FR")
+
+
+def test_templated_absent_value_returns_none_multi_row():
+    root = parse_dump(load("messages_list_3.xml"))
+    sel = _paul_selector(root)
+    assert sel.text == "{contact}"
+    assert resolve_selector(sel, root, {"contact": "Absent"}, "fr-FR") is None
+
+
+def test_templated_absent_value_returns_none_single_row():
+    root = parse_dump(load("messages_list_3.xml"))
+    sel = _paul_selector(root)
+    lst = next(n for n in iter_nodes(root) if n.resource_id.endswith("conversation_list"))
+    lst.children = lst.children[:1]  # only the Paul row remains
+    assert len([n for n in iter_nodes(root) if n.resource_id.endswith("conversation_name")]) == 1
+    assert resolve_selector(sel, root, {"contact": "Absent"}, "fr-FR") is None
+    assert resolve_selector(sel, root, {"contact": "Paul"}, "fr-FR").text == "Paul"
+
+
+def test_templated_missing_variable_returns_none_despite_resource_id():
+    root = parse_dump(load("messages_list_3.xml"))
+    sel = _paul_selector(root)
+    assert resolve_selector(sel, root, {}, "fr-FR") is None
