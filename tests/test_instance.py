@@ -277,6 +277,8 @@ def test_mismatch_hint_names_the_templates():
         ("0612345678", "06 12 34 56 789", False),
         ("0612345678", "07 00 00 00 06 12 34 56 78", True),
         ("123456", "Code 12 34 56", True),
+        ("345678", "12 34 56 78", False),  # not left-bounded
+        ("345678", "Code 34 56 78", True),
     ],
 )
 def test_digit_runs_are_right_bounded(value, shown, ok):
@@ -294,3 +296,15 @@ def test_known_node_must_show_exactly_the_value():
     assert instance_shown([num], {"contact": "0612345678"}, root)
     root = header(EMPTY, "Paul 06 12 34 56 78")
     assert not instance_shown([num], {"contact": "0612345678"}, root)
+
+
+def test_snapshot_is_none_when_a_node_is_missing():
+    from adb_atlas.instance import instance_snapshot
+
+    gone = InstanceNode(template="{c}", selector=Selector(resource_id="x:id/gone"))
+    root = header(EMPTY, "Maman")
+    assert instance_snapshot([gone], root) is None
+    ref = title_ref(root)
+    assert instance_snapshot([ref], root) != instance_snapshot(
+        [ref], header(EMPTY, "Papa")
+    )

@@ -691,3 +691,101 @@ def test_unverifiable_instance_continues_only_while_it_stays_the_same(
     c = run.next_step(conv(FILLED, "Papa"))
     assert (c.type, c.source) == ("back", "ai") and HINT in nav.requests[-1].hint
     assert sends(store, run) == []
+
+
+# ---- fix round 2 ---------------------------------------------------------------
+
+
+def test_stale_stored_node_never_proves_the_same_instance(atlas_factory, store):
+    """Review probe: stored node x:id/gone, header shows names ('Maman' then,
+    after a popup, 'Papa'): the send is never served in Papa's conversation."""
+    from adb_atlas.contract import Selector
+    from adb_atlas.instance import InstanceNode
+
+    screen = learn(
+        atlas_factory(FakeNavigator([conversation()])),
+        contact="0612345678",
+        title="06 12 34 56 78",
+    )
+    old = active(store, screen)
+    gone = InstanceNode(
+        template="{contact}", selector=Selector(resource_id="x:id/gone")
+    )
+    store.update_policy_recipe(
+        old["id"],
+        [RecipeStep.model_validate(s) for s in old["recipe"]],
+        instance_nodes=[gone],
+    )
+    nav = FakeNavigator(
+        [
+            conversation(),
+            resp("Popup", actions=[ai_tap(LATER)], is_obstacle=True),
+            resp("Conversation", actions=[BACK]),
+        ]
+    )
+    run = atlas_factory(nav).start_run(
+        "d", GOAL, {"contact": "0612345678", "message": "ab"}
+    )
+    for o in (conv(EMPTY, "Maman"), obs(POP)):
+        run.next_step(o)
+        run.report(Outcome(ok=True))
+    c = run.next_step(conv(FILLED, "Papa"))
+    assert (c.type, c.source) == ("back", "ai") and HINT in nav.requests[-1].hint
+    assert sends(store, run) == []
+
+
+def test_stale_stored_node_dropped_without_an_ai_node(atlas_factory, store):
+    """The stale selector never stays in the in-memory instance: template only."""
+    from adb_atlas.contract import Selector
+    from adb_atlas.engine.instances import Instances
+    from adb_atlas.instance import InstanceNode
+
+    gone = InstanceNode(
+        template="{contact}", selector=Selector(resource_id="x:id/gone")
+    )
+    keep = InstanceNode(
+        template="{p}",
+        selector=Selector(
+            resource_id="com.google.android.apps.messaging:id/conversation_title"
+        ),
+    )
+    run = atlas_factory(FakeNavigator([])).start_run("d", GOAL, {"contact": "x"})
+    from adb_atlas.engine.observe import observe
+
+    ctx = observe(conv(EMPTY, "Maman"), store, run._config)
+    out = Instances._usable_known(run, [gone, keep], ctx)
+    assert out == [InstanceNode(template="{contact}"), keep]
+
+
+def test_template_only_snapshot_sees_a_header_inside_a_scrollable(atlas_factory, store):
+    """Unverifiable instance, no element: the snapshot covers every non-editable
+    text, lists included, so another conversation is noticed."""
+    nav = FakeNavigator(
+        [
+            conversation([ref(idx=None)]),
+            resp("Popup", actions=[ai_tap(LATER)], is_obstacle=True),
+            resp("Conversation", actions=[BACK]),
+        ]
+    )
+    run = atlas_factory(nav).start_run(
+        "d", GOAL, {"contact": "0612345678", "message": "ab"}
+    )
+    # the header and the in-list title show the same: only the list one changes
+    run.next_step(conv(EMPTY, "Maman", bubble="Maman"))
+    run.report(Outcome(ok=True))
+    run.next_step(obs(POP))
+    run.report(Outcome(ok=True))
+    c = run.next_step(conv(FILLED, "Maman", bubble="Papa"))
+    assert (c.type, c.source) == ("back", "ai")
+    assert sends(store, run) == []
+
+
+def test_template_only_snapshot_survives_typing(atlas_factory, store):
+    nav = FakeNavigator([conversation([ref(idx=None)])])
+    run = atlas_factory(nav).start_run(
+        "d", GOAL, {"contact": "0612345678", "message": "ab"}
+    )
+    run.next_step(conv(EMPTY, "Maman"))
+    run.report(Outcome(ok=True))
+    b = run.next_step(conv(FILLED, "Maman"))
+    assert (b.type, b.source, len(nav.requests)) == ("tap", "ai", 1)

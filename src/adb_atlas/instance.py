@@ -13,7 +13,7 @@ node's tokens ("Al" never matches "Salut", "Paul" never "Paulette").
 
 Tokens: NFKD, diacritics dropped, casefold, punctuation = separator. A digit-only
 value (a phone number, an id) is compared on digits: a run of digit tokens that
-is right-bounded (no digit token follows it); same length → full equality,
+is bounded on both sides (no digit token before or after it); same length → full equality,
 different lengths (a country prefix) → the trailing 9 digits when both have
 >= 9 ("+33 6 12 34 56 78" matches "06 12 34 56 78", "1123456789" never
 "2123456789"). Values with fewer than 3 letters/digits (or fewer than 6 digits
@@ -154,6 +154,8 @@ def value_shown_in(value: str, text: str) -> bool:
     digits = _digit_value(want)
     if digits is not None:
         for start in range(len(have)):
+            if start > 0 and have[start - 1].isdigit():
+                continue  # left-bounded: the run starts here
             joined = ""
             for i in range(start, len(have)):
                 if not have[i].isdigit():
@@ -248,18 +250,33 @@ def _shown(node: InstanceNode, value: str, root: UiNode) -> bool:
     return any(node_shows(n, value) for n in candidate_nodes(root))
 
 
-def instance_snapshot(nodes: Iterable[NodeLike], root: UiNode) -> str:
+def _text_nodes(root: UiNode) -> list[UiNode]:
+    """Every non-editable node with a text, scrollable containers included (a
+    header inside a collapsing toolbar); the system UI (clock) is left out."""
+    return [
+        n
+        for n in iter_nodes(root)
+        if not n.editable
+        and n.package != SYSTEMUI_PACKAGE
+        and (n.text or n.content_desc)
+    ]
+
+
+def instance_snapshot(nodes: Iterable[NodeLike], root: UiNode) -> str | None:
     """What shows the instance right now: the texts of the instance nodes (for a
-    template without node, of every candidate node). Two equal snapshots mean
-    the same instance is on screen, even when its value cannot be verified."""
+    template without node, of every non-editable text node). Two equal snapshots
+    mean the same instance is on screen, even when its value cannot be verified.
+    None when an instance node designates nothing: that proves nothing."""
     parts: list[str] = []
     for item in nodes:
         node = as_node(item)
         if node.selector is not None:
             found = resolve_instance_node(node.selector, root)
-            shown = [found] if found is not None else []
+            if found is None:
+                return None
+            shown = [found]
         else:
-            shown = candidate_nodes(root)
+            shown = _text_nodes(root)
         parts.append("\x1f".join(f"{n.text}\x1e{n.content_desc}" for n in shown))
     return "\x1d".join(parts)
 

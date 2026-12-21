@@ -61,7 +61,13 @@ class Instances:
             return True
         if recipe.instance_verified:
             return self._instance_ok(recipe.instance, ctx)
-        return instance_snapshot(recipe.instance, ctx.root) == recipe.instance_snapshot
+        # an instance node that resolves to nothing (now or when pinned) never
+        # proves the same instance: the AI is asked
+        before = recipe.instance_snapshot
+        return (
+            before is not None
+            and instance_snapshot(recipe.instance, ctx.root) == before
+        )
 
     def _instance_mismatch(
         self, policy: PolicyRecord | None, ctx: ObsContext
@@ -110,22 +116,17 @@ class Instances:
     def _usable_known(
         self,
         known: Iterable[NodeLike],
-        answer: list[InstanceNode],
         ctx: ObsContext,
     ) -> list[InstanceNode]:
-        """Stored nodes, except one that designates no node on this screen (an app
-        update renamed it) while the AI's element shows the value: its selector is
-        dropped so the AI's node replaces it. Otherwise the stored node stays."""
-        fresh = {n.template: n for n in answer if n.selector is not None}
+        """Stored nodes, except a stale one that designates no node on this screen
+        (an app update renamed it): its selector is dropped, so the AI's node
+        replaces it, else the template stays without node (whole-screen rule)."""
         out: list[InstanceNode] = []
         for item in known:
             node = as_node(item)
-            new = fresh.get(node.template)
             if (
                 node.selector is not None
-                and new is not None
                 and resolve_instance_node(node.selector, ctx.root) is None
-                and self._instance_ok([new], ctx)
             ):
                 node = InstanceNode(template=node.template)
             out.append(node)
@@ -167,4 +168,4 @@ class Instances:
         without element never drops a known node."""
         auto = self._auto_nodes(ctx, steps)
         answer = self._answer_nodes(resp, ctx)
-        return merge_nodes(auto, answer, self._usable_known(known, answer, ctx))
+        return merge_nodes(auto, answer, self._usable_known(known, ctx))

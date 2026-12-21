@@ -47,7 +47,7 @@ class Recipe:
     # was verified then (every later step requires it again), else the snapshot
     # of what showed it (every later step requires the same, see Instances)
     instance_verified: bool = False
-    instance_snapshot: str = ""
+    instance_snapshot: str | None = None
 
 
 @dataclass
