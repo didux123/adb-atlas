@@ -3,6 +3,7 @@ import uuid
 from pathlib import Path
 
 import pytest
+from pg_safety import same_database
 from sqlalchemy import create_engine, text
 from sqlalchemy.engine import make_url
 
@@ -29,9 +30,11 @@ def pg_test_url():
     server = make_url(raw)
     if not server.host:
         pytest.fail("ATLAS_TEST_PG_URL must have an explicit host")
-    name = f"atlas_test_{uuid.uuid4().hex[:8]}"
     real = os.environ.get("ATLAS_DB_URL")
-    if name == server.database or (real and make_url(real).database == name):
+    if same_database(raw, real):  # never connect to the real atlas database
+        pytest.fail("ATLAS_TEST_PG_URL points at ATLAS_DB_URL's database: refused")
+    name = f"atlas_test_{uuid.uuid4().hex[:8]}"
+    if same_database(server.set(database=name).render_as_string(), real):
         pytest.fail("refusing to use the real atlas database for tests")
     admin = create_engine(server.set(database="postgres"), isolation_level="AUTOCOMMIT")
     with admin.connect() as conn:

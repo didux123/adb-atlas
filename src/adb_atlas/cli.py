@@ -181,12 +181,18 @@ def _drive(
         detail = f": {_redact(str(e), variables)}" if verbose else ""
         typer.echo(f"error: {type(e).__name__}{detail}", err=True)
         code = 1
+        _finish_quietly(run_, "failed")  # a crash, not a user abort
     finally:
-        try:
-            run_.finish("aborted")  # no-op/raises if already finished
-        except RunFinishedError:
-            pass
+        _finish_quietly(run_, "aborted")  # Ctrl-C (no-op if already finished)
     return code
+
+
+def _finish_quietly(run_: Any, status: str) -> None:
+    """finish(status), ignoring a run that already ended (in another status)."""
+    try:
+        run_.finish(status)
+    except RunFinishedError:
+        pass
 
 
 def _with_device_info(obs: Any, driver: Any) -> Any:

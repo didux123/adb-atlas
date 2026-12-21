@@ -132,7 +132,7 @@ Contrat :
 - `run.finish("aborted")` sert à **votre propre garde-fou** : votre outil s'arrête de lui-même (envoi final bloqué, annulation, Ctrl-C). Les étapes déjà exécutées sont quand même validées comme apprises ; la dernière action proposée mais non exécutée ne l'est pas.
 - Quand Atlas renvoie `done` ou `failed`, **l'exécution est déjà close** : n'appelez pas `finish`. Appeler `finish` avec un *autre* statut après `done`/`failed` lève `RunFinishedError` ; répéter le *même* statut est sans effet.
 - `run.finish("done")` est un forçage facultatif : vous déclarez vous-même le but atteint.
-- Une exécution jamais terminée (crash) expire après `run_timeout` (30 min par défaut) et n'est pas validée.
+- Une exécution jamais terminée (crash) expire après `run_timeout` (30 min par défaut) et n'est pas validée. L'expiration se fait **par `run_timeout`** sur la ligne en base (au prochain `start_run`/`navigate` d'un processus quelconque) : un objet `Run` encore vivant dont la ligne a été passée en `expired` par un autre processus (inactif plus de `run_timeout` entre deux appels) **continue d'écrire** ses étapes, puis son statut final et ses validations. Réglez `run_timeout` au-dessus de la plus longue pause possible entre deux `next_step`.
 - Après `done`/`failed`, `next_step`/`report` lèvent `RunFinishedError`. Répéter `finish` avec le même statut est sans effet.
 - `max_steps` (30 par défaut, `AtlasConfig.max_steps`) borne la longueur d'une exécution : au-delà, `failed`.
 
@@ -176,8 +176,10 @@ Après chaque action exécutée, appelez `run.report(Outcome(ok=...))`. Un éche
 - Plusieurs actions sur un même écran (taper le message, puis Envoyer) sont apprises ensemble ; l'état de l'écran (champ vide ou rempli, bouton actif ou non) est pris en compte pour ne pas rejouer la même action en boucle.
 - Les popups sont apprises comme **obstacles globaux** : franchies quel que soit le but.
 - La reconnaissance ignore les textes affichés (donc la langue) : changer la langue du téléphone ne duplique pas les écrans.
-- Au rejeu, si l'élément visé est hors de l'écran, Atlas fait défiler (swipe) jusqu'à ce qu'il apparaisse.
-- La 2e exécution d'un même but doit donc être entièrement `[atlas]`, sans appel IA.
+- Au rejeu, si l'élément visé est hors de l'écran, Atlas fait défiler (swipe) jusqu'à ce qu'il apparaisse. Un sélecteur dont le texte a été appris dans la même langue que celle du téléphone vise **exactement** cet élément : si ce texte n'est pas à l'écran, Atlas ne tape jamais une autre ligne de la liste « par défaut » (il fait défiler ou redemande à l'IA).
+- **Règle de rejeu** (conception §5.4) : une recette n'est rejouée sans IA que si elle a **plus de succès que d'échecs récents** (échecs consécutifs depuis le dernier succès), ou si elle a été créée ou modifiée pendant l'exécution en cours. Une recette est comptée en succès quand l'exécution qui l'a exécutée se termine en `done` ou en `aborted` ; une exécution `failed` ne valide rien. Conséquence : ce qu'une exécution `failed` a appris n'est **pas** rejoué la fois suivante, l'IA est reconsultée ; ce qu'une exécution `done` ou `aborted` a confirmé est rejoué. Même règle pour les obstacles globaux, y compris pendant la navigation par le graphe.
+- **« Déjà exécutée dans cette exécution »** : une fois la recette d'un écran entièrement servie (dernière étape envoyée), elle n'est **plus jamais rejouée à l'aveugle dans la même exécution**. Si l'app revient sur cet écran (par exemple la liste après un envoi), Atlas demande à l'IA quoi faire, en lui signalant que la recette de cet écran a déjà été exécutée (l'historique le montre). Cela évite de renvoyer le même message en boucle. Les obstacles globaux (fermer une popup) restent rejouables, sauf s'ils demandent une variable absente de l'exécution : l'IA est alors consultée, sans `need_variable`.
+- La 2e exécution d'un même but (après un `done` ou un `aborted`) doit donc être entièrement `[atlas]`, sans appel IA.
 
 ## Fiche appareil et questions au téléphone
 
@@ -269,7 +271,7 @@ uv run atlas db upgrade     # migrations
 uv run atlas web            # page web en direct
 ```
 
-Options utiles de `run` : `--max-steps N`, `--verbose` (affiche les messages d'erreur, secrets masqués), `--app PACKAGE` (lance l'app avant). `run` et `navigate` envoient la fiche du téléphone avec la première observation, et répondent aux `query` de l'IA. Codes de sortie : 0 réussi, 1 échec, 2 variable manquante, 130 Ctrl-C (les deux derniers terminent l'exécution en `aborted`).
+Options utiles de `run` : `--max-steps N`, `--verbose` (affiche les messages d'erreur, secrets masqués), `--app PACKAGE` (lance l'app avant). `run` et `navigate` envoient la fiche du téléphone avec la première observation, et répondent aux `query` de l'IA. Codes de sortie : 0 réussi, 1 échec, 2 variable manquante, 130 Ctrl-C. Une erreur inattendue (exception du pilote, du téléphone…) termine l'exécution en `failed` (code 1) ; seuls la variable manquante et Ctrl-C la terminent en `aborted`.
 
 ## Page web
 
@@ -288,4 +290,5 @@ Vue en direct, en lecture seule : arbre des apps, écrans, recettes, exécutions
 - Une politique (recette d'un but) n'a qu'**un seul écran terminal**, reconnu par son seul identifiant d'écran.
 - Si l'écran terminal est aussi l'écran de départ, succès et échec ne se distinguent pas : le garde-fou de l'appelant doit surveiller ce cas.
 - La première connexion `uiautomator2` **installe des APK auxiliaires** sur le téléphone (Redmi 9A / MIUI : accepter l'installation par USB).
-- **La validation sur téléphone réel reste à faire** : suivre [docs/e2e-checklist.md](docs/e2e-checklist.md). 338 tests passent, 6 sont sautés sans `ATLAS_TEST_PG_URL` (ceux de PostgreSQL). Les tests automatiques utilisent des dumps enregistrés et des doublures.
+- `--secret k=v` (CLI) laisse la valeur dans l'**historique du shell** et dans la liste des processus (`ps`) : pour de vrais secrets, préférez l'API Python avec une valeur lue dans une variable d'environnement (`Secret(os.environ["MOT_DE_PASSE"])`) ; en CLI, `--secret password="$MOT_DE_PASSE"` évite l'historique mais pas `ps`.
+- **La validation sur téléphone réel reste à faire** : suivre [docs/e2e-checklist.md](docs/e2e-checklist.md). Pour les tests automatiques, lancez `uv run pytest` (ceux de PostgreSQL sont sautés sans `ATLAS_TEST_PG_URL`). Ils utilisent des dumps enregistrés et des doublures.

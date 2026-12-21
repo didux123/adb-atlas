@@ -177,10 +177,10 @@ def test_ctrl_c_aborts_cleanly(stubs):
     assert run.finished == "aborted" and r.exit_code == 130
 
 
-def test_exception_aborts_run_and_exits_1(stubs):
+def test_exception_fails_run_and_exits_1(stubs):
     _, run, _ = stubs([RuntimeError("boom")])
     r = invoke()
-    assert r.exit_code == 1 and run.finished == "aborted"
+    assert r.exit_code == 1 and run.finished == "failed"  # not a user abort
     assert "error: RuntimeError" in r.output and "boom" not in r.output
     stubs([RuntimeError("boom")])
     r = invoke("--verbose")
@@ -195,11 +195,11 @@ def test_secret_never_in_error_output(stubs):
     assert "bad code *** here" in r.output
 
 
-def test_observe_exception_aborts_run(stubs):
+def test_observe_exception_fails_run(stubs):
     _, run, driver = stubs([act("done")])
     driver.observe = lambda: (_ for _ in ()).throw(OSError("adb gone"))
     r = invoke()
-    assert r.exit_code == 1 and run.finished == "aborted"
+    assert r.exit_code == 1 and run.finished == "failed"
 
 
 def test_max_steps_passed(stubs):
@@ -427,10 +427,10 @@ def test_navigate_failures(nav_stubs):
     assert r.exit_code == 1 and "unknown screen 404" in r.output
 
 
-def test_navigate_exception_aborts_and_hides_details(nav_stubs):
+def test_navigate_exception_fails_and_hides_details(nav_stubs):
     _, run, _ = nav_stubs([RuntimeError("boom")])
     r = nav_invoke("--to", "1")
-    assert r.exit_code == 1 and run.finished == "aborted"
+    assert r.exit_code == 1 and run.finished == "failed"
     assert "error: RuntimeError" in r.output and "boom" not in r.output
     nav_stubs([RuntimeError("boom")])
     assert "RuntimeError: boom" in nav_invoke("--to", "1", "--verbose").output
