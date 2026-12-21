@@ -1,0 +1,236 @@
+"""Pure helpers of the run engine: variables, targets, masking, recipes, thumbnails."""
+
+from __future__ import annotations
+
+import io
+import os
+import re
+from collections.abc import Mapping
+from typing import Any
+
+from PIL import Image
+
+from adb_atlas.ai.schema import AiAction, NavigatorResponse, VariableInfo
+from adb_atlas.contract import (
+    Action,
+    File,
+    Observation,
+    Secret,
+    Selector,
+    Target,
+    VariableValue,
+)
+from adb_atlas.engine.state import ObsContext, Source
+from adb_atlas.recipe import RecipeStep
+from adb_atlas.screen.fingerprint import Fingerprint, compute_fingerprint
+from adb_atlas.screen.parse import UiNode
+from adb_atlas.screen.selector import build_selector, resolve_selector
+from adb_atlas.templates import render
+
+MASK = "***"
+THUMBNAIL_MAX = 360
+CONFIDENCE = {"atlas": 1.0, "ai": 0.8}
+LOW_CONFIDENCE = 0.5  # sparse screens and coordinate-only targets
+_PLACEHOLDER = re.compile(r"\{(\w+)\}")
+
+
+# ---- variables -------------------------------------------------------------------
+
+
+def variable_infos(variables: Mapping[str, VariableValue]) -> list[VariableInfo]:
+    """What the AI may know of the variables: never a secret's value."""
+    infos: list[VariableInfo] = []
+    for name, value in variables.items():
+        if isinstance(value, Secret):
+            infos.append(VariableInfo(name=name, kind="secret"))
+        elif isinstance(value, File):
+            label = os.path.basename(value.path)
+            if value.mime:
+                label = f"{label} ({value.mime})"
+            infos.append(VariableInfo(name=name, kind="file", value=label))
+        else:
+            infos.append(VariableInfo(name=name, kind="text", value=value))
+    return infos
+
+
+def mask_variables(variables: Mapping[str, VariableValue]) -> dict[str, Any]:
+    """Variables as stored in `runs`: secrets masked, files reduced to their name."""
+    out: dict[str, Any] = {}
+    for name, value in variables.items():
+        if isinstance(value, Secret):
+            out[name] = MASK
+        elif isinstance(value, File):
+            out[name] = {"file": os.path.basename(value.path)}
+        else:
+            out[name] = value
+    return out
+
+
+def references_secret(
+    template: str | None, variables: Mapping[str, VariableValue]
+) -> bool:
+    if not template:
+        return False
+    return any(
+        isinstance(variables.get(name), Secret)
+        for name in _PLACEHOLDER.findall(template)
+    )
+
+
+def masked_action(
+    action: Action, step: RecipeStep | None, variables: Mapping[str, VariableValue]
+) -> dict[str, Any]:
+    """JSON of an action for `run_steps`: typed text hidden when it holds a secret."""
+    data = action.model_dump(mode="json")
+    if step is not None and references_secret(step.text_template, variables):
+        data["text"] = MASK
+    return data
+
+
+# ---- targets ---------------------------------------------------------------------
+
+
+def node_target(
+    node: UiNode, selector: Selector | None, screen_size: tuple[int, int]
+) -> Target:
+    x1, y1, x2, y2 = node.bounds
+    width, height = max(screen_size[0], 1), max(screen_size[1], 1)
+    rel = (
+        min(max((x1 + x2) / 2 / width, 0.0), 1.0),
+        min(max((y1 + y2) / 2 / height, 0.0), 1.0),
+    )
+    return Target(selector=selector, bounds=node.bounds, rel_point=rel)
+
+
+def resolve_first(
+    selectors: list[Selector],
+    ctx: ObsContext,
+    variables: Mapping[str, VariableValue],
+) -> tuple[Selector, UiNode] | None:
+    for sel in selectors:
+        node = resolve_selector(sel, ctx.root, variables, ctx.obs.locale)
+        if node is not None:
+            return sel, node
+    return None
+
+
+def step_action(
+    step: RecipeStep,
+    target: Target | None,
+    ctx: ObsContext,
+    variables: Mapping[str, VariableValue],
+    source: Source,
+    reason: str,
+) -> Action:
+    """The Action for a recipe step. Raises KeyError for an unknown variable."""
+    text = render(step.text_template, variables) if step.text_template else None
+    file_value = variables.get(step.file_var) if step.file_var else None
+    low = ctx.fp.sparse or (target is not None and target.bounds is None)
+    return Action(
+        type=step.type,
+        target=target,
+        text=text,
+        package=step.package,
+        direction=step.direction,
+        file_var=step.file_var,
+        file_path=file_value.path if isinstance(file_value, File) else None,
+        missing=step.missing,
+        source=source,
+        screen_id=ctx.screen_id,
+        confidence=LOW_CONFIDENCE if low else CONFIDENCE[source],
+        reason=reason,
+    )
+
+
+# ---- recipes ---------------------------------------------------------------------
+
+
+def to_recipe_step(
+    action: AiAction,
+    node: UiNode | None,
+    variables: Mapping[str, VariableValue],
+    locale: str | None,
+) -> RecipeStep:
+    return RecipeStep(
+        type=action.type,
+        selectors=[build_selector(node, variables, locale)] if node else [],
+        rel_point=None if node else action.rel_point,
+        text_template=action.text_template,
+        direction=action.direction,
+        package=action.package,
+        file_var=action.file_var,
+        missing=action.missing,
+        field_role=action.field_role,
+    )
+
+
+def convert_response(
+    resp: NavigatorResponse,
+    ctx: ObsContext,
+    variables: Mapping[str, VariableValue],
+) -> str | tuple[list[RecipeStep], dict[int, UiNode]]:
+    """AI actions → recipe steps (+ designated nodes by position), or an error hint."""
+    if not resp.actions:
+        return "no action"
+    steps: list[RecipeStep] = []
+    nodes: dict[int, UiNode] = {}
+    for pos, action in enumerate(resp.actions):
+        node = None
+        if action.element_index is not None:
+            node = ctx.node(action.element_index)
+            if node is None:
+                return "invalid element index"
+            nodes[pos] = node
+        steps.append(to_recipe_step(action, node, variables, ctx.obs.locale))
+    return steps, nodes
+
+
+def same_shape(a: list[RecipeStep], b: list[RecipeStep]) -> bool:
+    return len(a) == len(b) and all(x.type == y.type for x, y in zip(a, b, strict=True))
+
+
+def merge_selectors(
+    old: list[RecipeStep], new: list[RecipeStep], offset: int
+) -> list[RecipeStep]:
+    """Append `new[i]`'s selectors to `old[offset + i]` (one recipe, every language)."""
+    merged = [step.model_copy(deep=True) for step in old]
+    for i, fresh in enumerate(new):
+        target = merged[offset + i]
+        for sel in fresh.selectors:
+            if sel not in target.selectors:
+                target.selectors.append(sel)
+    return merged
+
+
+def history_line(screen_name: str | None, step: RecipeStep) -> str:
+    detail = step.field_role or step.text_template or ""
+    return f"{screen_name or '?'}: {step.type} {detail}"
+
+
+# ---- observation ---------------------------------------------------------------
+
+
+def fingerprint(root: UiNode, obs: Observation, sparse_min: int) -> Fingerprint:
+    args = (root, obs.package, obs.activity, obs.screen_size)
+    try:
+        return compute_fingerprint(*args, obs.screenshot, sparse_min)
+    except Exception:  # noqa: BLE001 - undecodable screenshot: structure only
+        return compute_fingerprint(*args, None, sparse_min)
+
+
+# ---- thumbnails ------------------------------------------------------------------
+
+
+def thumbnail(screenshot: bytes | None) -> bytes | None:
+    """JPEG copy of the screenshot, longest side <= 360 px. None on any problem."""
+    if not screenshot:
+        return None
+    try:
+        with Image.open(io.BytesIO(screenshot)) as image:
+            small = image.convert("RGB")
+            small.thumbnail((THUMBNAIL_MAX, THUMBNAIL_MAX))
+            buf = io.BytesIO()
+            small.save(buf, format="JPEG", quality=80)
+            return buf.getvalue()
+    except Exception:  # noqa: BLE001 - a thumbnail must never break a run
+        return None
