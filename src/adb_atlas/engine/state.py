@@ -23,6 +23,7 @@ class Recipe:
     steps: list[RecipeStep]
     completes_goal: bool
     source: Source
+    scope: str  # "goal" or "global" (obstacle)
     pos: int = 0  # next step to serve
 
 
@@ -32,6 +33,7 @@ class Pending:
 
     step: RecipeStep
     policy_id: int
+    scope: str
     row_id: int
     screen_id: int
     ident: str

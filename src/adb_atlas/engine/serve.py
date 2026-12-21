@@ -23,7 +23,7 @@ from adb_atlas.contract import (
 from adb_atlas.engine.state import ObsContext, Source
 from adb_atlas.recipe import RecipeStep
 from adb_atlas.screen.fingerprint import Fingerprint, compute_fingerprint
-from adb_atlas.screen.parse import UiNode
+from adb_atlas.screen.parse import UiNode, compact_elements
 from adb_atlas.screen.selector import build_selector, resolve_selector
 from adb_atlas.templates import render
 
@@ -85,6 +85,31 @@ def masked_action(
     if step is not None and references_secret(step.text_template, variables):
         data["text"] = MASK
     return data
+
+
+def redact_secrets(
+    lines: list[str], variables: Mapping[str, VariableValue]
+) -> list[str]:
+    """Hide Secret values (whole token, case-insensitive, len >= 2) in element lines.
+
+    Known limitation: the screenshot pixels may still show a typed secret.
+    """
+    values = sorted(
+        {v.reveal() for v in variables.values() if isinstance(v, Secret)},
+        key=len,
+        reverse=True,
+    )
+    values = [v for v in values if len(v) >= 2]
+    if not values:
+        return lines
+    alts = "|".join(re.escape(v) for v in values)
+    pattern = re.compile(rf"(?<!\w)(?:{alts})(?!\w)", re.IGNORECASE)
+    return [pattern.sub(MASK, line) for line in lines]
+
+
+def elements(root: UiNode, variables: Mapping[str, VariableValue]) -> list[str]:
+    """Compact element lines for the AI and the atlas, secrets redacted."""
+    return redact_secrets(compact_elements(root), variables)
 
 
 # ---- targets ---------------------------------------------------------------------
@@ -164,29 +189,51 @@ def to_recipe_step(
     )
 
 
+Fresh = dict[int, tuple[UiNode, Selector]]
+"""Nodes the AI just designated, by recipe position, with the selector built for each."""
+
+
 def convert_response(
     resp: NavigatorResponse,
     ctx: ObsContext,
     variables: Mapping[str, VariableValue],
-) -> str | tuple[list[RecipeStep], dict[int, UiNode]]:
+) -> str | tuple[list[RecipeStep], Fresh]:
     """AI actions → recipe steps (+ designated nodes by position), or an error hint."""
     if not resp.actions:
         return "no action"
     steps: list[RecipeStep] = []
-    nodes: dict[int, UiNode] = {}
+    fresh: Fresh = {}
     for pos, action in enumerate(resp.actions):
         node = None
         if action.element_index is not None:
             node = ctx.node(action.element_index)
             if node is None:
                 return "invalid element index"
-            nodes[pos] = node
-        steps.append(to_recipe_step(action, node, variables, ctx.obs.locale))
-    return steps, nodes
+        step = to_recipe_step(action, node, variables, ctx.obs.locale)
+        if node is not None:
+            fresh[pos] = (node, step.selectors[0])
+        steps.append(step)
+    return steps, fresh
 
 
-def same_shape(a: list[RecipeStep], b: list[RecipeStep]) -> bool:
-    return len(a) == len(b) and all(x.type == y.type for x, y in zip(a, b, strict=True))
+def merge_offset(
+    old: list[RecipeStep], new: list[RecipeStep], fresh: Fresh, pos: int
+) -> int | None:
+    """Where `new` can be merged into `old` (whole recipe, else the remaining steps).
+
+    Merging needs the same step types AND a designated node for every step that had
+    selectors, otherwise the merged recipe could not resolve either. None: no merge.
+    """
+    for offset in (0, pos):
+        part = old[offset:]
+        if len(part) != len(new):
+            continue
+        if all(
+            a.type == b.type and (not a.selectors or i in fresh)
+            for i, (a, b) in enumerate(zip(part, new, strict=True))
+        ):
+            return offset
+    return None
 
 
 def merge_selectors(

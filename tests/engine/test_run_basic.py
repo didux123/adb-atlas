@@ -313,12 +313,21 @@ def test_unchanged_screen_drops_recipe_and_counts_failure(atlas_factory, store):
     assert policy["failure"] == 1
 
 
-def test_screen_change_mid_recipe_drops_it(atlas_factory):
-    nav = FakeNavigator([conversation_resp(), resp("Liste", actions=[ai_tap(FAB)])])
-    run = atlas_factory(nav).start_run("d", "G {message}", {"message": "ab"})
-    run.next_step(obs("conversation_empty.xml"))
-    a = run.next_step(obs("messages_list_3.xml"))
-    assert a.type == "tap" and a.target.selector.resource_id.endswith("start_chat_fab")
+def test_screen_change_mid_recipe_drops_it(atlas_factory, store):
+    nav = FakeNavigator([resp("Liste", actions=[ai_tap(FAB)]), conversation_resp()])
+    atlas = atlas_factory(nav)
+    learn = atlas.start_run("d", "G {message}", {"message": "ab"})
+    learn.next_step(obs("messages_list_3.xml"))  # list policy learned
+    learn.finish("aborted")
+    run = atlas.start_run("d", "G {message}", {"message": "ab"})
+    typed = run.next_step(obs("conversation_empty.xml"))
+    a = run.next_step(obs("messages_list_3.xml"))  # conversation recipe unfinished
+    # dropped: the list policy replays (no AI call, no "send" step attempted)
+    assert a.source == "atlas" and a.type == "tap"
+    assert a.target.selector.resource_id.endswith("start_chat_fab")
+    assert len(nav.requests) == 2
+    conv_policy = store.screen_detail(typed.screen_id)["policies"][0]
+    assert conv_policy["failure"] == 0 and conv_policy["active"] is True
 
 
 def test_max_steps_fails(atlas_factory):

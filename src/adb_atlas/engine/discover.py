@@ -1,0 +1,160 @@
+"""AI side of a run: consult the navigator, store what it teaches, repair recipes."""
+
+from __future__ import annotations
+
+from typing import TYPE_CHECKING
+
+from adb_atlas.ai.schema import (
+    Navigator,
+    NavigatorError,
+    NavigatorRequest,
+    NavigatorResponse,
+)
+from adb_atlas.contract import Action, VariableValue
+from adb_atlas.engine import serve
+from adb_atlas.engine.state import ObsContext, Recipe
+from adb_atlas.knowledge.store import AtlasStore, ScreenRecord
+from adb_atlas.recipe import RecipeStep
+
+if TYPE_CHECKING:
+    from adb_atlas.atlas import AtlasConfig
+
+HISTORY_SIZE = 10
+EXTEND_HINT = "recipe finished, screen unchanged — what next?"
+
+
+class Discovery:
+    """Mixin of `Run`: everything that involves asking the AI."""
+
+    goal: str
+    _config: AtlasConfig
+    _store: AtlasStore
+    _nav: Navigator
+    _variables: dict[str, VariableValue]
+    _recipe: Recipe | None
+    _history: list[str]
+    _previous_name: str | None
+    _last_executed_goal_policy: int | None
+    _transition_from: tuple[int, RecipeStep] | None
+    _held_transition: tuple[int, RecipeStep] | None
+
+    def _known_screen(self, ctx: ObsContext, resp: NavigatorResponse) -> ScreenRecord:
+        """Store the screen the AI just described, and the transition that led to it."""
+        if ctx.screen is None:
+            ctx.screen = self._store.upsert_screen(
+                ctx.fp,
+                ctx.obs.package,
+                ctx.obs.activity,
+                name=resp.screen_name,
+                description=resp.screen_description,
+                is_obstacle=resp.is_obstacle,
+                thumbnail=serve.thumbnail(ctx.obs.screenshot),
+                elements=serve.elements(ctx.root, self._variables),
+                locale=ctx.obs.locale,
+                app_version=ctx.obs.app_version,
+            )
+        self._record_transition(ctx.screen.id)
+        return ctx.screen
+
+    def _consult(
+        self, ctx: ObsContext, hint: str | None
+    ) -> Action | tuple[NavigatorResponse, list[RecipeStep], serve.Fresh]:
+        """Ask the AI; terminal answers come back as an Action, recipes as steps."""
+        for _ in range(2):
+            try:
+                resp = self._nav.decide(self._request(ctx, hint))
+            except NavigatorError as exc:
+                return self._terminal("failed", "atlas", str(exc), ctx)
+            if resp.is_loading:  # keep the edge that led here for the real screen
+                self._held_transition = self._transition_from
+                return self._emit(
+                    Action(type="wait", source="ai", reason="loading"), ctx
+                )
+            if resp.impossible_reason:
+                return self._terminal("failed", "ai", resp.impossible_reason, ctx)
+            if resp.goal_reached and not resp.actions:
+                if self._last_executed_goal_policy is not None:
+                    self._store.mark_completes_goal(self._last_executed_goal_policy)
+                return self._terminal("done", "ai", "goal reached", ctx)
+            converted = serve.convert_response(resp, ctx, self._variables)
+            if isinstance(converted, str):
+                hint = converted
+                continue
+            return resp, *converted
+        return self._terminal("failed", "atlas", f"invalid AI response: {hint}", ctx)
+
+    def _ask(self, ctx: ObsContext, hint: str | None) -> Action:
+        out = self._consult(ctx, hint)
+        if isinstance(out, Action):
+            return out
+        resp, steps, nodes = out
+        screen = self._known_screen(ctx, resp)
+        self._start_ai_recipe(screen.id, resp, steps)
+        return self._serve(ctx, nodes)
+
+    def _start_ai_recipe(
+        self, screen_id: int, resp: NavigatorResponse, steps: list[RecipeStep]
+    ) -> None:
+        scope = "global" if resp.is_obstacle else "goal"
+        completes = resp.goal_reached and scope == "goal"  # obstacles never complete
+        policy = self._store.save_policy(
+            goal=None if resp.is_obstacle else self.goal,
+            screen_id=screen_id,
+            recipe=steps,
+            scope=scope,
+            completes_goal=completes,
+        )
+        self._recipe = Recipe(policy.id, screen_id, steps, completes, "ai", scope)
+
+    def _repair(self, ctx: ObsContext) -> Action:
+        """No selector of the current step resolves: re-identify with the AI."""
+        recipe = self._recipe
+        assert recipe is not None
+        out = self._consult(ctx, "selector not found")
+        if isinstance(out, Action):
+            self._recipe = None
+            return out
+        resp, steps, fresh = out
+        screen = self._known_screen(ctx, resp)
+        offset = (
+            None
+            if resp.is_obstacle  # an obstacle never merges into the goal policy
+            else serve.merge_offset(recipe.steps, steps, fresh, recipe.pos)
+        )
+        if offset is None:  # replace (or, for an obstacle, add a global policy)
+            self._start_ai_recipe(screen.id, resp, steps)
+            return self._serve(ctx, fresh)
+        recipe.steps = serve.merge_selectors(recipe.steps, steps, offset)
+        self._store.update_policy_recipe(recipe.policy_id, recipe.steps)
+        return self._serve(ctx, {offset + i: f for i, f in fresh.items()})
+
+    def _extend(self, ctx: ObsContext, recipe: Recipe) -> Action:
+        """The recipe ended on its own screen: ask what's next and append it."""
+        out = self._consult(ctx, EXTEND_HINT)
+        if isinstance(out, Action):
+            return out
+        resp, steps, fresh = out
+        screen = self._known_screen(ctx, resp)
+        if resp.is_obstacle:
+            self._start_ai_recipe(screen.id, resp, steps)
+            return self._serve(ctx, fresh)
+        offset = len(recipe.steps)
+        recipe.steps = [*recipe.steps, *steps]
+        recipe.pos, recipe.source = offset, "ai"
+        self._store.update_policy_recipe(recipe.policy_id, recipe.steps)
+        if resp.goal_reached:
+            recipe.completes_goal = True
+            self._store.mark_completes_goal(recipe.policy_id)
+        self._recipe = recipe
+        return self._serve(ctx, {offset + i: f for i, f in fresh.items()})
+
+    def _request(self, ctx: ObsContext, hint: str | None) -> NavigatorRequest:
+        return NavigatorRequest(
+            goal=self.goal,
+            variables=serve.variable_infos(self._variables),
+            elements=serve.elements(ctx.root, self._variables),
+            screenshot=ctx.obs.screenshot,
+            history=self._history[-HISTORY_SIZE:],
+            previous_screen=self._previous_name,
+            hint=hint,
+        )
