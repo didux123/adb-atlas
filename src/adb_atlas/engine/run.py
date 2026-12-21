@@ -5,9 +5,7 @@ from __future__ import annotations
 from collections.abc import Mapping
 from typing import TYPE_CHECKING, Literal
 
-from adb_atlas.ai.schema import (
-    Navigator,
-)
+from adb_atlas.ai.schema import Navigator
 from adb_atlas.contract import (
     Action,
     MissingVariable,
@@ -19,7 +17,7 @@ from adb_atlas.contract import (
 )
 from adb_atlas.engine import serve
 from adb_atlas.engine.discover import HISTORY_SIZE, Discovery
-from adb_atlas.engine.state import ObsContext, Pending, Recipe, Source
+from adb_atlas.engine.state import Ledger, ObsContext, Pending, Recipe, Source
 from adb_atlas.knowledge.store import AtlasStore
 from adb_atlas.recipe import RecipeStep
 from adb_atlas.screen.parse import (
@@ -73,13 +71,10 @@ class Run(Discovery):
         self._previous_name: str | None = None
         self._streak = 0
         self._history: list[str] = []
-        self._executed_policy_ids: list[int] = []
-        # only goal-scoped policies may complete a goal (never global obstacles)
-        self._last_executed_goal_policy: int | None = None
+        self._ledger = Ledger()  # executed steps, confirmed when the run ends
+        self._provided_on: str | None = None  # screen where provide() was called
         self._transition_from: tuple[int, RecipeStep] | None = None
-        self._last_recipe: tuple[int, int] | None = (
-            None  # (policy, screen) last started
-        )
+        self._last_recipe: tuple[int, int] | None = None  # (policy, screen)
         self._content: str | None = None  # previous observation's scroll_content
         self._content_moved = False
         self._held_transition: tuple[int, RecipeStep] | None = None
@@ -128,24 +123,38 @@ class Run(Discovery):
         self._check_open()
         if self._last_row is None:
             return
+        pending = self._pending
+        if pending is not None and pending.row_id != self._last_row:
+            pending = None
         if outcome.ok:
             self._store.update_run_step(self._last_row, executed=True)
+            if pending is not None:
+                self._ledger.mark(pending)
             return
         self._store.update_run_step(
             self._last_row, executed=False, outcome_error=outcome.error
         )
-        if self._pending is not None and self._pending.row_id == self._last_row:
-            self._pending = None  # not executed: nothing to learn from it
+        if pending is not None:  # not executed: counted here, never as "unchanged"
+            self._pending = None
             self._recipe = None
+            self._ledger.unmark(pending.row_id)
+            self._fail_policy(pending.policy_id)
 
     def finish(self, status: Literal["done", "aborted", "failed"]) -> None:
+        """End the run. Repeating the final status is a no-op; another one raises."""
         if self.status != "running":
-            return
+            if status == self.status:
+                return
+            raise RunFinishedError(f"run {self.id} is already {self.status}")
         self._close(status)
 
     def provide(self, variables: Mapping[str, VariableValue]) -> None:
+        """Add variables (after need_variable): the AI is asked again on this screen."""
         self._check_open()
         self._variables.update(variables)
+        self._store.update_run_variables(self.id, serve.mask_variables(self._variables))
+        self._recipe = None
+        self._provided_on = self._ident
 
     # ---- learning --------------------------------------------------------------------
 
@@ -172,17 +181,13 @@ class Run(Discovery):
         if pending is None:
             return None
         if ctx.ident != pending.ident or ctx.state != pending.state or exempt:
-            if pending.policy_id not in self._executed_policy_ids:
-                self._executed_policy_ids.append(pending.policy_id)
-            if pending.scope == "goal":
-                self._last_executed_goal_policy = pending.policy_id
+            self._ledger.mark(pending)
             self._transition_from = (pending.screen_id, pending.step)
             if ctx.screen is not None:
                 self._record_transition(ctx.screen.id)
             return None
-        self._store.record_policy_failure(
-            pending.policy_id, self._config.max_consecutive_failures
-        )
+        self._ledger.unmark(pending.row_id)  # even if reported ok: it did nothing
+        self._fail_policy(pending.policy_id)
         self._recipe = None
         return "screen unchanged"
 
@@ -197,6 +202,10 @@ class Run(Discovery):
     # ---- decision --------------------------------------------------------------------
 
     def _decide(self, ctx: ObsContext, hint: str | None) -> Action:
+        provided_on, self._provided_on = self._provided_on, None
+        if provided_on is not None and provided_on == ctx.ident:
+            self._recipe = None  # even if a policy exists: it lacked these variables
+            return self._ask(ctx, "variables added")
         recipe = self._recipe
         looping = self._streak >= self._config.loop_threshold
         if recipe is not None:
@@ -245,9 +254,7 @@ class Run(Discovery):
             found = serve.resolve_first(step.selectors, ctx, self._variables)
             if found is None:
                 if fresh is not None:  # even the AI's answer can't be resolved
-                    self._store.record_policy_failure(
-                        recipe.policy_id, self._config.max_consecutive_failures
-                    )
+                    self._fail_policy(recipe.policy_id)
                     self._recipe = None
                     return self._terminal("failed", "atlas", "selector not found", ctx)
                 if self._can_rescroll(recipe):  # target not visible yet: swipe again
@@ -284,6 +291,13 @@ class Run(Discovery):
         """Turn a recipe step into an Action, record it and make it pending."""
         assert ctx.screen is not None
         reason = f"{ctx.screen.name} — step {pos + 1}/{len(recipe.steps)}"
+        bad_file = serve.file_problem(step, self._variables, source)
+        if bad_file is not None:  # push_file without a File variable: run fails
+            problem, penalise = bad_file
+            self._recipe = None
+            if penalise:
+                self._fail_policy(recipe.policy_id)
+            return self._terminal("failed", "atlas", problem, ctx)
         try:
             action = serve.step_action(
                 step, target, ctx, self._variables, source, reason
@@ -360,9 +374,7 @@ class Run(Discovery):
             and ctx is not None
             and last[1] == ctx.screen_id
         ):
-            self._store.record_policy_failure(
-                last[0], self._config.max_consecutive_failures
-            )
+            self._fail_policy(last[0])
         action = Action(
             type=status,
             source=source,
@@ -374,12 +386,23 @@ class Run(Discovery):
         return action
 
     def _close(self, status: Literal["done", "aborted", "failed"]) -> None:
-        """End the run. Policy confirmation per final status hooks in here."""
+        """End the run; done/aborted confirm the executed policies, failed nothing."""
         self.status = status
         self._recipe = None
+        if status in ("done", "aborted"):
+            self._store.confirm_policies(self._ledger.policy_ids())
+        last_goal = self._ledger.last_goal_policy()
+        if status == "done" and last_goal is not None:
+            self._store.mark_completes_goal(last_goal)
         self._store.set_run_status(self.id, status)
 
     # ---- misc ------------------------------------------------------------------------
+
+    def _fail_policy(self, policy_id: int) -> None:
+        """Count a failure; too many in a row deactivate the policy."""
+        self._store.record_policy_failure(
+            policy_id, self._config.max_consecutive_failures
+        )
 
     def _check_open(self) -> None:
         if self.status != "running":

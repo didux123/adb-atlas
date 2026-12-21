@@ -80,8 +80,11 @@ def references_secret(
 def masked_action(
     action: Action, step: RecipeStep | None, variables: Mapping[str, VariableValue]
 ) -> dict[str, Any]:
-    """JSON of an action for `run_steps`: typed text hidden when it holds a secret."""
+    """JSON of an action for `run_steps`: typed text hidden when it holds a secret,
+    local file path reduced to its name (as in `runs.variables`)."""
     data = action.model_dump(mode="json")
+    if data.get("file_path"):
+        data["file_path"] = os.path.basename(data["file_path"])
     if step is not None and references_secret(step.text_template, variables):
         data["text"] = MASK
     return data
@@ -138,6 +141,26 @@ def resolve_first(
         if node is not None:
             return sel, node
     return None
+
+
+def file_problem(
+    step: RecipeStep, variables: Mapping[str, VariableValue], source: Source
+) -> tuple[str, bool] | None:
+    """For push_file without a File variable: (reason, penalise the policy).
+
+    A missing variable is the caller's problem: no penalty. A variable of another
+    kind in a replayed recipe means the stored recipe does not fit the caller's
+    variables: penalised. A fresh AI step (not tried yet) is never penalised.
+    """
+    if step.type != "push_file":
+        return None
+    name = step.file_var or ""
+    value = variables.get(name)
+    if isinstance(value, File):
+        return None
+    if value is None:
+        return f"push_file: unknown variable {name}", False
+    return f"push_file: variable {name} is not a File", source == "atlas"
 
 
 def step_action(

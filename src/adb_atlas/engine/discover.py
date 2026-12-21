@@ -34,7 +34,6 @@ class Discovery:
     _recipe: Recipe | None
     _history: list[str]
     _previous_name: str | None
-    _last_executed_goal_policy: int | None
     _transition_from: tuple[int, RecipeStep] | None
     _held_transition: tuple[int, RecipeStep] | None
     _last_recipe: tuple[int, int] | None
@@ -75,9 +74,7 @@ class Discovery:
                 return self._terminal(
                     "failed", "ai", resp.impossible_reason, ctx, penalise=True
                 )
-            if resp.goal_reached and not resp.actions:
-                if self._last_executed_goal_policy is not None:
-                    self._store.mark_completes_goal(self._last_executed_goal_policy)
+            if resp.goal_reached and not resp.actions:  # _close marks the last policy
                 return self._terminal("done", "ai", "goal reached", ctx)
             converted = serve.convert_response(resp, ctx, self._variables)
             if isinstance(converted, str):

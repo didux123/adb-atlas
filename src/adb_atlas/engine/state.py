@@ -67,3 +67,31 @@ class ObsContext:
 
     def node(self, index: int) -> UiNode | None:
         return next((n for n in iter_nodes(self.root) if n.index == index), None)
+
+
+class Ledger:
+    """Steps executed in this run (by run_step row), for confirmation at finish.
+
+    A served step is executed once a later observation showed it took effect or the
+    caller reported it ok; a report failure or an unchanged screen takes it back.
+    """
+
+    def __init__(self) -> None:
+        self._rows: dict[int, tuple[int, str]] = {}  # row → (policy, scope)
+
+    def mark(self, pending: Pending) -> None:
+        self._rows.setdefault(pending.row_id, (pending.policy_id, pending.scope))
+
+    def unmark(self, row_id: int) -> None:
+        self._rows.pop(row_id, None)
+
+    def _ordered(self) -> list[tuple[int, str]]:
+        return [self._rows[row] for row in sorted(self._rows)]
+
+    def policy_ids(self) -> list[int]:
+        return list(dict.fromkeys(policy for policy, _ in self._ordered()))
+
+    def last_goal_policy(self) -> int | None:
+        """Last executed goal-scoped policy (never a global obstacle)."""
+        goal = [policy for policy, scope in self._ordered() if scope == "goal"]
+        return goal[-1] if goal else None

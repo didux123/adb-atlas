@@ -1,0 +1,349 @@
+"""Task 8: failures, finish semantics, limits, variables, files and secrets."""
+
+import json
+
+import pytest
+from helpers import ai_tap, ai_type, idx_of, obs, read_fixture, resp
+from sqlalchemy import text
+
+from adb_atlas import File, Observation, Outcome, RunFinishedError, Secret
+from adb_atlas.ai.schema import AiAction
+from adb_atlas.contract import MissingVariable
+from adb_atlas.testing import FakeNavigator
+
+MESSAGING = "com.google.android.apps.messaging"
+FAB = idx_of("messages_list_3.xml", rid="start_chat_fab")
+EDIT = idx_of("conversation_empty.xml", rid="compose_message_text")
+SEND = idx_of("conversation_empty.xml", rid="send_message_button_icon")
+SECRET = "987654"
+
+
+def list_resp():
+    return resp("Liste", actions=[ai_tap(FAB)])
+
+
+def conversation_resp(**kw):
+    return resp(
+        "Conversation", actions=[ai_type(EDIT, "{message}"), ai_tap(SEND)], **kw
+    )
+
+
+def policy(store, screen_id, i=-1):
+    return store.screen_detail(screen_id)["policies"][i]
+
+
+def dump_all_tables(engine) -> str:
+    """Every row and column of every table of the SQLite database, as text."""
+    out = []
+    with engine.connect() as conn:
+        names = conn.execute(
+            text("SELECT name FROM sqlite_master WHERE type='table'")
+        ).scalars()
+        for name in list(names):
+            for row in conn.execute(text(f'SELECT * FROM "{name}"')):
+                out.append(" | ".join(str(v) for v in row))
+    return "\n".join(out)
+
+
+def push_resp(var="photo"):
+    return resp("Liste", actions=[AiAction(type="push_file", file_var=var)])
+
+
+# ---- failures --------------------------------------------------------------------
+
+
+def test_report_failure_counts_policy_failure(atlas_factory, store):
+    nav = FakeNavigator([list_resp()])
+    run = atlas_factory(nav).start_run("d", "G", {})
+    a = run.next_step(obs("messages_list_3.xml"))
+    run.report(Outcome(ok=False, error="adb"))
+    assert policy(store, a.screen_id)["failure"] == 1
+
+
+def test_report_failure_and_unchanged_screen_count_once(atlas_factory, store):
+    nav = FakeNavigator([list_resp()])
+    run = atlas_factory(nav).start_run("d", "G", {})
+    a = run.next_step(obs("messages_list_3.xml"))
+    run.report(Outcome(ok=False, error="adb"))
+    run.next_step(obs("messages_list_3.xml"))  # same screen: not a 2nd failure
+    assert policy(store, a.screen_id)["failure"] == 1
+
+
+def test_two_execution_failures_force_ai(atlas_factory, store):
+    nav = FakeNavigator([list_resp(), list_resp()])
+    atlas = atlas_factory(nav)
+    learn = atlas.start_run("d", "G", {})
+    a = learn.next_step(obs("messages_list_3.xml"))
+    learn.report(Outcome(ok=True))
+    learn.finish("aborted")
+    for _ in range(2):
+        run = atlas.start_run("d", "G", {})
+        b = run.next_step(obs("messages_list_3.xml"))
+        assert b.source == "atlas"
+        run.report(Outcome(ok=False, error="tap failed"))
+        run.finish("aborted")
+    assert policy(store, a.screen_id)["active"] is False
+    run = atlas.start_run("d", "G", {})
+    c = run.next_step(obs("messages_list_3.xml"))
+    assert c.source == "ai" and len(nav.requests) == 2
+
+
+def test_unchanged_screen_counts_as_failure(atlas_factory, store):
+    nav = FakeNavigator([list_resp()])
+    run = atlas_factory(nav).start_run("d", "G", {})
+    a = run.next_step(obs("messages_list_3.xml"))
+    run.report(Outcome(ok=True))
+    run.next_step(obs("messages_list_3.xml"))
+    assert policy(store, a.screen_id)["failure"] == 1
+
+
+# ---- finish semantics ------------------------------------------------------------
+
+
+def _list_then_conversation(atlas_factory):
+    nav = FakeNavigator([list_resp(), conversation_resp(goal_reached=True)])
+    run = atlas_factory(nav).start_run("d", "G {message}", {"message": "ab"})
+    tap = run.next_step(obs("messages_list_3.xml"))  # p1
+    typed = run.next_step(obs("conversation_empty.xml"))  # p1 executed; p2 served
+    return run, tap.screen_id, typed.screen_id
+
+
+def test_aborted_confirms_executed_steps_only(atlas_factory, store):
+    run, s1, s2 = _list_then_conversation(atlas_factory)
+    run.finish("aborted")
+    assert policy(store, s1)["success"] == 1
+    assert policy(store, s2)["success"] == 0
+
+
+def test_aborted_counts_reported_last_step(atlas_factory, store):
+    run, s1, s2 = _list_then_conversation(atlas_factory)
+    run.report(Outcome(ok=True))
+    run.finish("aborted")
+    assert policy(store, s1)["success"] == 1 and policy(store, s2)["success"] == 1
+
+
+def test_done_by_caller_needs_report_for_last_step(atlas_factory, store):
+    run, s1, s2 = _list_then_conversation(atlas_factory)
+    run.finish("done")
+    assert policy(store, s1)["success"] == 1 and policy(store, s2)["success"] == 0
+    # last executed goal policy (the list one) is marked as completing
+    assert policy(store, s1)["completes_goal"] is True
+
+
+def test_done_by_caller_with_report_confirms_and_marks(atlas_factory, store):
+    nav = FakeNavigator([list_resp(), conversation_resp()])
+    run = atlas_factory(nav).start_run("d", "G {message}", {"message": "ab"})
+    tap = run.next_step(obs("messages_list_3.xml"))
+    typed = run.next_step(obs("conversation_empty.xml"))
+    run.report(Outcome(ok=True))
+    run.finish("done")
+    assert policy(store, tap.screen_id)["success"] == 1
+    p2 = policy(store, typed.screen_id)
+    assert p2["success"] == 1 and p2["completes_goal"] is True
+    assert policy(store, tap.screen_id)["completes_goal"] is False
+
+
+def test_done_never_marks_global_obstacle(atlas_factory, store):
+    later = idx_of("popup_rate_app.xml", rid="button2")
+    nav = FakeNavigator([resp("Popup", actions=[ai_tap(later)], is_obstacle=True)])
+    run = atlas_factory(nav).start_run("d", "G", {})
+    a = run.next_step(obs("popup_rate_app.xml"))
+    run.report(Outcome(ok=True))
+    run.finish("done")
+    p = policy(store, a.screen_id)
+    assert p["scope"] == "global" and p["success"] == 1
+    assert p["completes_goal"] is False
+
+
+def test_failed_run_confirms_nothing(atlas_factory, store):
+    run, s1, s2 = _list_then_conversation(atlas_factory)
+    run.report(Outcome(ok=True))
+    run.finish("failed")
+    assert policy(store, s1)["success"] == 0 and policy(store, s2)["success"] == 0
+
+
+def test_failed_from_next_step_confirms_nothing(atlas_factory, store):
+    nav = FakeNavigator([list_resp(), resp(impossible_reason="pas de contact")])
+    run = atlas_factory(nav).start_run("d", "G", {})
+    tap = run.next_step(obs("messages_list_3.xml"))
+    assert run.next_step(obs("conversation_empty.xml")).type == "failed"
+    assert policy(store, tap.screen_id)["success"] == 0
+
+
+def test_done_from_next_step_confirms_automatically(atlas_factory, store):
+    nav = FakeNavigator([conversation_resp(goal_reached=True)])
+    run = atlas_factory(nav).start_run("d", "G {message}", {"message": "ab"})
+    a = run.next_step(obs("conversation_empty.xml"))
+    run.next_step(obs("conversation_filled.xml"))
+    assert run.next_step(obs("conversation_empty.xml")).type == "done"
+    assert policy(store, a.screen_id)["success"] == 1
+
+
+def test_ai_goal_reached_confirms_automatically(atlas_factory, store):
+    nav = FakeNavigator([list_resp(), resp("Conversation", goal_reached=True)])
+    run = atlas_factory(nav).start_run("d", "G", {})
+    tap = run.next_step(obs("messages_list_3.xml"))
+    assert run.next_step(obs("conversation_empty.xml")).type == "done"
+    p = policy(store, tap.screen_id)
+    assert p["success"] == 1 and p["completes_goal"] is True
+
+
+def test_calls_after_finish_raise(atlas_factory, store):
+    nav = FakeNavigator([list_resp()])
+    run = atlas_factory(nav).start_run("d", "G", {})
+    a = run.next_step(obs("messages_list_3.xml"))
+    run.report(Outcome(ok=True))
+    run.finish("aborted")
+    run.finish("aborted")  # same status: no-op, no second confirmation
+    assert policy(store, a.screen_id)["success"] == 1
+    with pytest.raises(RunFinishedError):
+        run.finish("done")
+    with pytest.raises(RunFinishedError):
+        run.next_step(obs("messages_list_3.xml"))
+    with pytest.raises(RunFinishedError):
+        run.report(Outcome(ok=True))
+    with pytest.raises(RunFinishedError):
+        run.provide({"x": "y"})
+
+
+def test_finish_after_atlas_done_is_noop(atlas_factory):
+    nav = FakeNavigator([resp("Liste", goal_reached=True)])
+    run = atlas_factory(nav).start_run("d", "G", {})
+    assert run.next_step(obs("messages_list_3.xml")).type == "done"
+    run.finish("done")
+    with pytest.raises(RunFinishedError):
+        run.finish("failed")
+
+
+# ---- limits ----------------------------------------------------------------------
+
+
+def test_max_steps(atlas_factory):
+    nav = FakeNavigator(lambda req: resp("Écran", actions=[AiAction(type="back")]))
+    run = atlas_factory(nav, max_steps=3, loop_threshold=10).start_run("d", "G", {})
+    pages = ["messages_list_3.xml", "conversation_empty.xml"]
+    actions = [run.next_step(obs(pages[i % 2])) for i in range(4)]
+    assert [a.type for a in actions[:3]] == ["back"] * 3
+    assert actions[-1].type == "failed" and run.status == "failed"
+
+
+def test_loop_guard_sends_hint(atlas_factory):
+    nav = FakeNavigator([list_resp(), list_resp()])
+    run = atlas_factory(nav).start_run("d", "G", {})
+    for _ in range(3):
+        run.next_step(obs("messages_list_3.xml"))
+    assert nav.requests[-1].hint == "loop"
+
+
+# ---- variables -------------------------------------------------------------------
+
+
+def _need_lieu():
+    return resp(
+        "Liste",
+        actions=[
+            AiAction(
+                type="need_variable",
+                missing=MissingVariable(name="lieu", description="lieu requis"),
+            )
+        ],
+    )
+
+
+def test_need_variable_then_provide(atlas_factory, store):
+    nav = FakeNavigator([_need_lieu(), list_resp()])
+    run = atlas_factory(nav).start_run("d", "G", {"code": Secret(SECRET)})
+    o = obs("messages_list_3.xml")
+    a = run.next_step(o)
+    assert a.type == "need_variable" and a.missing.name == "lieu"
+    assert run.status == "running"
+    run.provide({"lieu": "Paris", "pin": Secret("4321")})
+    b = run.next_step(o)
+    assert len(nav.requests) == 2  # asked again although a policy exists
+    assert nav.requests[-1].hint == "variables added"
+    assert any(v.name == "lieu" for v in nav.requests[-1].variables)
+    assert b.type == "tap"
+    stored = store.recent_runs()[0]["variables"]
+    assert stored == {"code": "***", "lieu": "Paris", "pin": "***"}
+
+
+def test_provide_hint_only_applies_to_same_screen(atlas_factory):
+    nav = FakeNavigator([_need_lieu(), conversation_resp()])
+    run = atlas_factory(nav).start_run("d", "G {message}", {"message": "ab"})
+    run.next_step(obs("messages_list_3.xml"))
+    run.provide({"lieu": "Paris"})
+    run.next_step(obs("conversation_empty.xml"))
+    assert nav.requests[-1].hint is None
+
+
+# ---- files -----------------------------------------------------------------------
+
+
+def test_push_file_gives_local_path(atlas_factory, store):
+    nav = FakeNavigator([push_resp()])
+    run = atlas_factory(nav).start_run(
+        "d", "Poster {photo}", {"photo": File(path="/tmp/plage.jpg")}
+    )
+    a = run.next_step(obs("messages_list_3.xml"))
+    assert a.type == "push_file" and a.file_path == "/tmp/plage.jpg"
+    assert a.file_var == "photo"
+    step = store.run_steps(run.id)[0]
+    assert step["action"]["file_path"] == "plage.jpg"
+
+
+def test_push_file_unknown_variable_fails(atlas_factory, store):
+    nav = FakeNavigator([push_resp("photo")])
+    run = atlas_factory(nav).start_run("d", "Poster {photo}", {})
+    a = run.next_step(obs("messages_list_3.xml"))
+    assert a.type == "failed" and "photo" in a.reason and run.status == "failed"
+    assert policy(store, a.screen_id)["failure"] == 0  # AI-sourced: no penalty
+
+
+def test_push_file_non_file_variable_fails(atlas_factory):
+    nav = FakeNavigator([push_resp("photo")])
+    run = atlas_factory(nav).start_run("d", "Poster {photo}", {"photo": "plage"})
+    a = run.next_step(obs("messages_list_3.xml"))
+    assert a.type == "failed" and "photo" in a.reason and run.status == "failed"
+
+
+def test_replayed_push_file_penalised_only_for_wrong_type(atlas_factory, store):
+    nav = FakeNavigator([push_resp("photo")])
+    atlas = atlas_factory(nav)
+    learn = atlas.start_run("d", "P {photo}", {"photo": File(path="/tmp/a.jpg")})
+    a = learn.next_step(obs("messages_list_3.xml"))
+    learn.finish("aborted")
+    missing = atlas.start_run("d", "P {photo}", {})
+    assert missing.next_step(obs("messages_list_3.xml")).type == "failed"
+    assert policy(store, a.screen_id)["failure"] == 0  # caller's problem
+    wrong = atlas.start_run("d", "P {photo}", {"photo": "texte"})
+    assert wrong.next_step(obs("messages_list_3.xml")).type == "failed"
+    assert policy(store, a.screen_id)["failure"] == 1  # stored recipe mismatch
+    assert len(nav.requests) == 1
+
+
+# ---- secrets ---------------------------------------------------------------------
+
+
+def test_secret_never_stored_or_sent(atlas_factory, store):
+    nav = FakeNavigator(
+        [
+            resp("Conversation", actions=[ai_type(EDIT, "{code}")]),
+            resp("Conversation", actions=[ai_tap(SEND)], goal_reached=True),
+        ]
+    )
+    atlas = atlas_factory(nav)
+    run = atlas.start_run("d", "Code {code}", {"code": Secret(SECRET)})
+    a = run.next_step(obs("conversation_empty.xml"))
+    run.report(Outcome(ok=True))
+    assert a.type == "type_text" and a.text == SECRET
+    # the field now shows the secret; the recipe ended → the AI is consulted
+    shown = read_fixture("conversation_filled.xml").replace("Bonjour Paul", SECRET)
+    b = run.next_step(
+        Observation(ui_dump=shown, package=MESSAGING, screen_size=(1080, 2400))
+    )
+    assert b.type == "tap" and len(nav.requests) == 2
+    run.report(Outcome(ok=True))
+    run.finish("done")
+    assert SECRET not in dump_all_tables(store.engine)
+    sent = json.dumps([r.model_dump(mode="json") for r in nav.requests])
+    assert SECRET not in sent and "***" in sent

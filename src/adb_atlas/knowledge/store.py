@@ -516,6 +516,18 @@ class AtlasStore:
             )
             self._notify(session, "run", {"id": run_id})
 
+    def update_run_variables(
+        self, run_id: str, masked_variables: dict[str, Any]
+    ) -> None:
+        """Replace a run's stored variables (already masked by the caller)."""
+        with self._sessions.begin() as session:
+            session.execute(
+                update(Run)
+                .where(Run.id == run_id)
+                .values(variables=masked_variables, updated_at=utcnow())
+            )
+            self._notify(session, "run", {"id": run_id})
+
     def _touch_run(self, session: Session, run_id: str) -> None:
         session.execute(update(Run).where(Run.id == run_id).values(updated_at=utcnow()))
 
