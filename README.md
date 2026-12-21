@@ -235,6 +235,21 @@ for nom, valeur in run.generated.items():
 
 **Roues et carrousels.** Une recette de l'IA est coupée juste après **3 swipes consécutifs** (le reste est abandonné, avant d'être servi comme avant d'être stocké ; une recette déjà stockée avec plus de swipes n'est rejouée que jusqu'au 3e, puis l'IA est consultée et la recette est réenregistrée coupée) : un swipe peut faire défiler plusieurs éléments (une roue d'années), une longue suite à l'aveugle dépasserait la cible. L'IA revoit l'écran après ces 3 swipes et continue. `start_run(..., max_steps=N)` change la limite d'étapes pour une exécution.
 
+### Roues, sélecteurs et boutons +/− : l'étape `adjust`
+
+Pour régler une **roue** (année, mois, jour, heure), un sélecteur ou un compteur à boutons **+/−** sur la valeur d'une variable, l'IA ne planifie plus de swipes à l'aveugle : elle **décrit le contrôle une seule fois** dans une action `adjust` (l'élément qui affiche la valeur, la roue à glisser avec son orientation ou les boutons + et −, la variable cible comme `{naissance}` et la partie voulue : `year`, `month`, `day`, `hour`, `minute` ou `whole`). Atlas règle ensuite le contrôle **lui-même, sans IA**, quelle que soit l'app :
+
+- il lit la valeur affichée (pour une roue défilante : l'élément sélectionné, sinon celui le plus proche du centre ; le premier nombre du texte ou de la description ; la partie voulue si l'élément affiche une date entière) ;
+- un premier swipe (ou un tap sur + / −) **calibre** : « un swipe change la valeur de combien ? » (signe compris ; rien ne change : essai dans l'autre sens, puis échec) ;
+- il calcule le nombre de swipes restants, les sert sans jamais dépasser la cible, puis **affine** avec des swipes courts sur l'élément central (calibrés de la même façon) ou ±1 ;
+- la date cible se lit dans les formats `jj/mm/aaaa`, `j/m/aaaa`, `aaaa-mm-jj`, `jj-mm-aaaa`, `jj.mm.aaaa` (avec `hh:mm` éventuel) et `hh:mm` ; une date `a/b/aaaa` ambiguë se lit jour d'abord, sauf si `b` ne peut pas être un mois (> 12).
+
+**Votre outil ne reçoit jamais d'action `adjust`** : seulement des `swipe` (direction + `bounds` de la roue, ou de son élément central pour affiner) et des `tap`, à exécuter et signaler comme d'habitude ; Atlas relit la valeur à chaque observation. Chaque swipe ou tap compte dans `max_steps` (augmentez-le au besoin : `start_run(..., max_steps=N)`, option `--max-steps` de la CLI, champ de la console). Le journal web montre le déroulé, par exemple `adjust year 2008→1997: swipe 3/5` (`1/?` pendant le calibrage).
+
+Valeurs **texte** (noms de mois…) : l'IA donne en plus `display`, la façon dont la cible s'affiche sur ce contrôle **pour cette exécution** (par exemple `Oct`). Cette valeur dépend de la variable : elle n'est **jamais stockée** dans la recette ni dans la base. Au rejeu, Atlas la redemande **une fois par exécution et par étape** (indice `adjust display for {naissance} part month`, appel journalisé comme les autres), puis avance d'un élément à la fois jusqu'à afficher `display` (casse et accents ignorés), 24 actions au plus.
+
+Garde-fous : 3 changements de sens au plus (sinon la valeur « oscille » autour de la cible), 60 actions par réglage (24 en texte), une valeur qui ne bouge dans aucun sens, une valeur illisible : dans tous ces cas l'IA est consultée avec un indice `adjust failed: …` et la recette compte un échec comme pour toute étape. Une cible qui référence un `Secret` est refusée (réponse invalide : la comparer l'exposerait). L'étape `adjust` est apprise et rejouée comme les autres (sélecteurs sans texte, contrôles d'instance, « déjà exécutée ») : la 2e exécution, avec une autre date, règle la roue **sans aucun appel IA**. Les réponses de l'IA qui contiennent encore une suite de swipes restent coupées à 3.
+
 ### Apprentissage et rejeu
 
 - Les recettes sont rangées **par écran** et **par modèle de but** : clé = (modèle de but, écran). D'où l'importance d'un `goal` stable (« Envoyer {message} à {contact} », pas « Envoyer Salut à Paul »).
