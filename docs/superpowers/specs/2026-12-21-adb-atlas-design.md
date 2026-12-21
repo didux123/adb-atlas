@@ -1,6 +1,6 @@
 # ADB Atlas — Document de conception
 
-Date : 2026-12-21 · Statut : à valider (v2, après relecture)
+Date : 2026-12-21 · Statut : validé le 2026-12-21
 
 ## 1. Intention
 
