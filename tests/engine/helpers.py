@@ -35,6 +35,13 @@ def obs(name: str, **kw) -> Observation:
     return Observation(**fields)
 
 
+def obs_xml(xml: str, **kw) -> Observation:
+    """Observation from dump text (e.g. a fixture edited by a test)."""
+    fields = {"ui_dump": xml, "package": _package(xml), "screen_size": SCREEN_SIZE}
+    fields.update(kw)
+    return Observation(**fields)
+
+
 def obs_raw(name: str, package: str = "com.example.app", **kw) -> Observation:
     """Observation from any fixture (broken dumps included), package given."""
     fields = {
@@ -55,6 +62,7 @@ def resp(
     is_loading: bool = False,
     impossible_reason: str | None = None,
     description: str = "desc",
+    screen_instance: list[str] | None = None,
 ) -> NavigatorResponse:
     return NavigatorResponse(
         screen_name=name,
@@ -64,6 +72,7 @@ def resp(
         actions=actions or [],
         goal_reached=goal_reached,
         impossible_reason=impossible_reason,
+        screen_instance=screen_instance or [],
     )
 
 

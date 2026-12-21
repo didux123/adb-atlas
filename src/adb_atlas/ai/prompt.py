@@ -35,6 +35,14 @@ or already accomplished on this screen. If the goal cannot be achieved, set \
 "impossible_reason".
 - "screen_name" and "screen_description" describe the screen itself, independent of \
 the goal and of variable content (a short, stable name).
+- "screen_instance" lists the templates of the goal variables this screen is \
+specific to: the screen shows ONE instance of a variable (a chat with a person: \
+["{{contact}}"]; a profile page: ["{{profile}}"]; an email thread, a product page, a \
+document...) and acting on it with another value would hit the wrong one. Leave it \
+empty ([]) for generic screens (a list, a menu, a settings page, a popup). Use only \
+templates of the variables listed below, one per entry, never values. Before acting on \
+a specific screen, check it shows the right instance; if not, go to the right one \
+(e.g. back, search).
 - Take the current state into account: skip fields already filled with the right value, \
 and do not redo an action already listed in History. "goal_reached": true with an empty \
 "actions" list is valid when the goal is already achieved on this screen.

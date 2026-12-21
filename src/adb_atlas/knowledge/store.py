@@ -66,6 +66,8 @@ class SideEffectSteps:
     final: frozenset[tuple[int, str]] = frozenset()  # (screen, step signature)
     submits: frozenset[tuple[int, str]] = frozenset()  # tap after a type_text
     terminals: frozenset[int] = frozenset()  # screens proving a goal reached
+    # recipe and terminal screens of goal policies specific to a variable instance
+    instance_screens: frozenset[int] = frozenset()
 
 
 @dataclass(frozen=True)
@@ -81,6 +83,8 @@ class PolicyRecord:
     consecutive_failures: int
     active: bool
     terminal_screen_id: int | None = None
+    # goal variables the screen is specific to; () = generic (task 15)
+    instance_templates: tuple[str, ...] = ()
 
 
 def upgrade(db_url: str) -> None:
@@ -117,6 +121,7 @@ def _policy_record(row: Policy) -> PolicyRecord:
         consecutive_failures=row.consecutive_failures,
         active=row.active,
         terminal_screen_id=row.terminal_screen_id,
+        instance_templates=tuple(row.instance_templates or ()),
     )
 
 
@@ -406,7 +411,10 @@ class AtlasStore:
         scope: Literal["goal", "global"],
         completes_goal: bool = False,
         source: str = "ai",
+        instance_templates: Iterable[str] = (),
     ) -> PolicyRecord:
+        """New active policy (replaces the same key). A global obstacle never has
+        instance templates: they are ignored for scope='global'."""
         if scope == "goal":
             if not goal:
                 raise ValueError("scope='goal' requires a non-empty goal")
@@ -436,6 +444,7 @@ class AtlasStore:
                 recipe=[step.model_dump(mode="json") for step in recipe],
                 completes_goal=completes_goal,
                 source=source,
+                instance_templates=list(instance_templates) if scope == "goal" else [],
             )
             session.add(row)
             session.flush()
@@ -526,15 +535,26 @@ class AtlasStore:
             )
             self._notify(session, "policy", {"id": policy_id})
 
-    def update_policy_recipe(self, policy_id: int, recipe: list[RecipeStep]) -> None:
+    def update_policy_recipe(
+        self,
+        policy_id: int,
+        recipe: list[RecipeStep],
+        *,
+        instance_templates: Iterable[str] | None = None,
+    ) -> None:
+        """New recipe; `instance_templates` replaces the templates when given
+        (goal policies only: a global obstacle keeps [])."""
+        values: dict[str, Any] = {
+            "recipe": [s.model_dump(mode="json") for s in recipe],
+            "updated_at": utcnow(),
+        }
         with self._sessions.begin() as session:
+            if instance_templates is not None:
+                scope = self._policy(session, policy_id).scope
+                if scope == "goal":
+                    values["instance_templates"] = list(instance_templates)
             session.execute(
-                update(Policy)
-                .where(Policy.id == policy_id)
-                .values(
-                    recipe=[s.model_dump(mode="json") for s in recipe],
-                    updated_at=utcnow(),
-                )
+                update(Policy).where(Policy.id == policy_id).values(**values)
             )
             self._notify(session, "policy", {"id": policy_id})
 
@@ -792,10 +812,12 @@ class AtlasStore:
 
     def goal_side_effect_steps(self, package: str) -> SideEffectSteps:
         """Read-only: steps of goal policies (active or not) on the app's screens
-        that complete a goal or submit a form, and every goal terminal screen."""
+        that complete a goal or submit a form, every goal terminal screen, and the
+        recipe/terminal screens of policies with instance templates."""
         final: set[tuple[int, str]] = set()
         submits: set[tuple[int, str]] = set()
         terminals: set[int] = set()
+        instance: set[int] = set()
         with self._sessions() as session:
             rows = session.scalars(
                 select(Policy)
@@ -805,6 +827,10 @@ class AtlasStore:
             for row in rows:
                 if row.terminal_screen_id is not None:
                     terminals.add(row.terminal_screen_id)
+                if row.instance_templates:
+                    instance.add(row.screen_id)
+                    if row.terminal_screen_id is not None:
+                        instance.add(row.terminal_screen_id)
                 try:
                     steps = [RecipeStep.model_validate(s) for s in row.recipe]
                 except ValueError:
@@ -824,7 +850,10 @@ class AtlasStore:
                             (row.screen_id, sig) for sig in step_signatures(step)
                         )
         return SideEffectSteps(
-            frozenset(final), frozenset(submits), frozenset(terminals)
+            frozenset(final),
+            frozenset(submits),
+            frozenset(terminals),
+            frozenset(instance),
         )
 
     def screen_detail(self, screen_id: int) -> dict[str, Any]:
@@ -863,6 +892,7 @@ class AtlasStore:
                         "recipe": p.recipe,
                         "completes_goal": p.completes_goal,
                         "terminal_screen_id": p.terminal_screen_id,
+                        "instance_templates": list(p.instance_templates or []),
                         "source": p.source,
                         "success": p.success,
                         "failure": p.failure,

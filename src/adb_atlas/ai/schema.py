@@ -99,6 +99,12 @@ class NavigatorResponse(BaseModel):
     actions: list[AiAction]
     goal_reached: bool
     impossible_reason: str | None = None
+    screen_instance: list[str] = Field(
+        default=[],
+        description="Templates of the goal variables this screen is specific to, "
+        'e.g. ["{contact}"] for a conversation with that contact; [] = the screen '
+        "is the same whatever the variables (generic).",
+    )
 
 
 class AiAttempt(BaseModel):

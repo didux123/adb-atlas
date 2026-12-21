@@ -98,8 +98,13 @@ def side_effect(edge: Edge, fx: SideEffectSteps) -> bool:
     (1) the last step of a goal policy on that screen that completes the goal or
     has a terminal screen; (2) any non back/home/launch_app edge into a goal
     terminal screen; (3) a tap/long_press after a type_text in a goal recipe there
-    (a form submit). Policies count active or not.
+    (a form submit); (4) any edge into a screen specific to a variable instance
+    (recipe or terminal screen of a goal policy with instance templates, e.g. a
+    conversation): graph navigation has no variables, so it could not tell which
+    instance it lands on. Policies count active or not.
     """
+    if edge.to_screen in fx.instance_screens:
+        return True
     sigs = step_signatures(edge.step)
     if any((edge.from_screen, sig) in fx.final for sig in sigs):
         return True
@@ -256,6 +261,7 @@ class NavigationRun:
         final: set[tuple[int, str]] = set()
         submits: set[tuple[int, str]] = set()
         terminals: set[int] = set()
+        instance: set[int] = set()
         for package in dict.fromkeys((self._target.package, screen.package)):
             screens, trans = self._store.app_graph(package)
             names.update((s.id, s.name) for s in screens)
@@ -264,8 +270,12 @@ class NavigationRun:
             final |= fx.final
             submits |= fx.submits
             terminals |= fx.terminals
+            instance |= fx.instance_screens
         effects = SideEffectSteps(
-            frozenset(final), frozenset(submits), frozenset(terminals)
+            frozenset(final),
+            frozenset(submits),
+            frozenset(terminals),
+            frozenset(instance),
         )
         edges = [
             e

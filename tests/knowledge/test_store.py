@@ -278,3 +278,31 @@ def test_expire_notifies_per_run(store):
     spy = _Spy(store)
     assert store.expire_stale_runs(timedelta(minutes=30)) == 2
     assert sorted(p["id"] for e, p in spy.calls if e == "run") == sorted(ids)
+
+
+def test_instance_templates_saved_updated_and_shown(store, screen):
+    back = [RecipeStep(type="back")]
+    p = store.save_policy(
+        goal="G",
+        screen_id=screen.id,
+        recipe=back,
+        scope="goal",
+        instance_templates=["{contact}"],
+    )
+    assert store.get_policy("G", screen.id).instance_templates == ("{contact}",)
+    store.update_policy_recipe(p.id, back, instance_templates=["{contact}", "{x}"])
+    assert store.get_policy("G", screen.id).instance_templates == ("{contact}", "{x}")
+    store.update_policy_recipe(p.id, back)  # recipe only: templates kept
+    assert store.get_policy("G", screen.id).instance_templates == ("{contact}", "{x}")
+    detail = store.screen_detail(screen.id)["policies"][0]
+    assert detail["instance_templates"] == ["{contact}", "{x}"]
+    g = store.save_policy(
+        goal=None,
+        screen_id=screen.id,
+        recipe=back,
+        scope="global",
+        instance_templates=["{contact}"],
+    )
+    assert g.instance_templates == ()  # a global obstacle never has one
+    plain = store.save_policy(goal="H", screen_id=screen.id, recipe=back, scope="goal")
+    assert plain.instance_templates == ()

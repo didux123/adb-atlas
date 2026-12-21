@@ -19,6 +19,7 @@ from adb_atlas.contract import (
 )
 from adb_atlas.engine import serve
 from adb_atlas.engine.discover import ALREADY_SERVED_HINT, HISTORY_SIZE, Discovery
+from adb_atlas.engine.instance import mismatch_hint
 from adb_atlas.engine.observe import observe
 from adb_atlas.engine.query import Queries
 from adb_atlas.engine.replay import Replays
@@ -96,12 +97,14 @@ class Run(Discovery, Queries, Replays):
         self._ledger = Ledger()  # executed steps, confirmed when the run ends
         self._provided_on: str | None = None  # screen where provide() was called
         self._transition_from: tuple[int, RecipeStep] | None = None
-        self._last_recipe: tuple[int, int] | None = None  # (policy, screen)
+        self._last_recipe: tuple[int | None, int] | None = None  # (policy, screen)
         # a goal-completing recipe ended: done once its terminal screen shows
         # (None: not learned yet, the AI checks the screen)
         self._expecting = False
         self._expected_terminal: int | None = None
         self._expected_policy: int | None = None  # its completes_goal is on trial
+        # its instance templates: the terminal counts only with the instance shown
+        self._expected_instance: tuple[str, ...] = ()
         self._content: str | None = None  # previous observation's scroll_content
         self._content_moved = False
         self._held_transition: tuple[int, RecipeStep] | None = None
@@ -289,9 +292,16 @@ class Run(Discovery, Queries, Replays):
                     learned = recipe.completes_goal
                     self._expected_terminal = recipe.terminal if learned else None
                     self._expected_policy = recipe.policy_id if learned else None
+                    self._expected_instance = recipe.instance if learned else ()
                 elif same and recipe.scope == "goal" and not looping:
                     return self._extend(ctx, recipe)
             elif ctx.screen_id == recipe.screen_id:
+                if recipe.check_instance and not self._instance_ok(
+                    recipe.instance, ctx
+                ):  # same screen, another instance (e.g. another conversation)
+                    self._recipe = None
+                    mismatch = mismatch_hint(recipe.instance)
+                    return self._ask(ctx, serve.join_hints(hint, mismatch))
                 return self._serve(ctx)
             else:
                 self._recipe = None  # popup or error screen: re-evaluate
@@ -306,6 +316,9 @@ class Run(Discovery, Queries, Replays):
             )
             if not failed and self._served_here(policy, ctx):  # a cycle: never redo
                 return self._ask(ctx, serve.join_hints(hint, ALREADY_SERVED_HINT))
+            mismatch = self._instance_mismatch(policy, ctx)
+            if mismatch is not None:  # another instance shown: never replay
+                return self._ask(ctx, serve.join_hints(hint, mismatch))
             if self._replayable(policy, ctx):
                 assert policy is not None
                 return self._replay(ctx, policy)
@@ -476,8 +489,11 @@ class Run(Discovery, Queries, Replays):
 
     # ---- misc ------------------------------------------------------------------------
 
-    def _fail_policy(self, policy_id: int) -> None:
-        """Count a failure; too many in a row deactivate the policy."""
+    def _fail_policy(self, policy_id: int | None) -> None:
+        """Count a failure; too many in a row deactivate the policy. None (a
+        serve-only recipe): nothing stored, nothing to count."""
+        if policy_id is None:
+            return
         self._failed_now.add(policy_id)
         self._store.record_policy_failure(
             policy_id, self._config.max_consecutive_failures

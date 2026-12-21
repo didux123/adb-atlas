@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import time
+from collections.abc import Iterable
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any
 
@@ -14,6 +15,12 @@ from adb_atlas.ai.schema import (
 )
 from adb_atlas.contract import Action, VariableValue
 from adb_atlas.engine import ai_log, serve
+from adb_atlas.engine.instance import (
+    clean,
+    instance_error,
+    instance_shown,
+    invalid_templates,
+)
 from adb_atlas.engine.state import Ledger, ObsContext, Recipe, Resume
 from adb_atlas.knowledge.store import AtlasStore, ScreenRecord
 from adb_atlas.recipe import RecipeStep
@@ -54,11 +61,12 @@ class Discovery:
     _previous_name: str | None
     _transition_from: tuple[int, RecipeStep] | None
     _held_transition: tuple[int, RecipeStep] | None
-    _last_recipe: tuple[int, int] | None
+    _last_recipe: tuple[int | None, int] | None
     _ledger: Ledger
     _expecting: bool
     _expected_terminal: int | None
     _expected_policy: int | None
+    _expected_instance: tuple[str, ...]
     _failed_pairs: set[tuple[int, int]]
     _touched: set[int]
     _steps: int
@@ -123,6 +131,12 @@ class Discovery:
         self, ctx: ObsContext, resp: NavigatorResponse, base: str | None, resume: Resume
     ) -> Consulted | _Retry:
         """Act on one AI answer, or say why it must be asked again."""
+        bad = invalid_templates(resp.screen_instance, set(self._variables))
+        if bad:  # screen_instance must name the run's variables only
+            error = instance_error(bad)
+            return _Retry(
+                serve.join_hints(base, error), f"invalid AI response: {error}"
+            )
         if resp.is_loading:  # keep the edge that led here for the real screen
             self._held_transition = self._transition_from
             return self._emit(Action(type="wait", source="ai", reason="loading"), ctx)
@@ -181,12 +195,17 @@ class Discovery:
         """A goal-completing recipe ended: Atlas, not the caller, decides done.
 
         A policy has ONE terminal screen, matched by screen id only (local state
-        ignored): known limitation. Terminal screen → done without AI. Elsewhere a
+        ignored): known limitation. Terminal screen → done without AI, if the
+        policy is instance-specific only when its instance is shown. Elsewhere a
         global obstacle policy may replay (closing a popup is harmless), but never
         a goal policy, which could repeat the action (re-send): the AI checks.
         """
         terminal = self._expected_terminal
-        if terminal is not None and ctx.screen_id == terminal:
+        if (
+            terminal is not None
+            and ctx.screen_id == terminal
+            and self._instance_verified(ctx, self._expected_instance)
+        ):
             self._expecting = False
             return self._terminal("done", "atlas", "goal completed", ctx)
         if ctx.screen is not None and not looping:
@@ -214,32 +233,65 @@ class Discovery:
             return out
         resp, steps, nodes = out
         screen = self._known_screen(ctx, resp)
-        self._start_ai_recipe(screen.id, resp, steps)
+        self._start_ai_recipe(ctx, screen.id, resp, steps)
         return self._serve(ctx, nodes)
 
+    def _instance_verified(self, ctx: ObsContext, templates: Iterable[str]) -> bool:
+        return instance_shown(templates, self._variables, ctx.root)
+
     def _start_ai_recipe(
-        self, screen_id: int, resp: NavigatorResponse, steps: list[RecipeStep]
+        self,
+        ctx: ObsContext,
+        screen_id: int,
+        resp: NavigatorResponse,
+        steps: list[RecipeStep],
     ) -> None:
+        """Store the AI's recipe as the screen's policy and start serving it.
+
+        Persist rule for instance-specific screens (task 15): a goal answer is
+        stored only if the instance of the existing goal policy AND of the answer
+        (`screen_instance`) are shown. Otherwise (e.g. the app reopened another
+        contact's conversation and the AI answers "back") it is served for this
+        visit only, never stored over the policy.
+        """
         scope = "global" if resp.is_obstacle else "goal"
         # completes_goal is learned only once the resulting screen proves it
         claims = resp.goal_reached and scope == "goal"  # obstacles never complete
-        policy = self._store.save_policy(
-            goal=None if resp.is_obstacle else self.goal,
-            screen_id=screen_id,
-            recipe=serve.collapse_swipes(steps),
-            scope=scope,
+        templates = clean(resp.screen_instance) if scope == "goal" else []
+        existing = (
+            self._store.get_policy(self.goal, screen_id, scope="goal")
+            if scope == "goal"
+            else None
         )
-        self._failed_pairs.discard((policy.id, screen_id))
-        self._touched.add(policy.id)
+        known = list(existing.instance_templates) if existing is not None else []
+        policy_id: int | None = None
+        if self._instance_verified(ctx, [*known, *templates]):
+            policy = self._store.save_policy(
+                goal=None if resp.is_obstacle else self.goal,
+                screen_id=screen_id,
+                recipe=serve.collapse_swipes(steps),
+                scope=scope,
+                instance_templates=templates,
+            )
+            policy_id = policy.id
+            self._failed_pairs.discard((policy.id, screen_id))
+            self._touched.add(policy.id)
         if scope == "goal" and self._expecting:  # the AI says: not reached yet
             if self._expected_policy is not None:  # un-learn a wrong completes_goal
                 self._store.unmark_completes_goal(self._expected_policy)
             self._expecting = False
         # this visit serves the steps as given; the stored recipe is collapsed
         self._recipe = Recipe(
-            policy.id, screen_id, steps, False, "ai", scope, claims_goal=claims
+            policy_id,
+            screen_id,
+            steps,
+            False,
+            "ai",
+            scope,
+            claims_goal=claims,
+            instance=tuple(templates),
         )
-        self._last_recipe = (policy.id, screen_id)
+        self._last_recipe = (policy_id, screen_id)
 
     def _repair(self, ctx: ObsContext) -> Action:
         """No selector of the current step resolves: re-identify with the AI."""
@@ -258,15 +310,36 @@ class Discovery:
             else serve.merge_offset(recipe.steps, steps, fresh, recipe.pos)
         )
         if offset is None:  # replace (or, for an obstacle, add a global policy)
-            self._start_ai_recipe(screen.id, resp, steps)
+            self._start_ai_recipe(ctx, screen.id, resp, steps)
             return self._serve(ctx, fresh)
         recipe.steps = serve.merge_selectors(recipe.steps, steps, offset)
-        self._failed_pairs.discard((recipe.policy_id, screen.id))  # AI re-decided
+        self._update_ai_recipe(ctx, recipe, resp)
+        if recipe.policy_id is not None:  # the AI re-decided
+            self._failed_pairs.discard((recipe.policy_id, screen.id))
+        return self._serve(ctx, {offset + i: f for i, f in fresh.items()})
+
+    def _update_ai_recipe(
+        self, ctx: ObsContext, recipe: Recipe, resp: NavigatorResponse
+    ) -> None:
+        """Store a repaired/extended goal recipe. Its instance templates become the
+        union of the policy's and the answer's (never losing a protection); if that
+        instance is not shown, the rest of the recipe is served only (not stored).
+        """
+        recipe.check_instance = False  # the AI just decided on this very screen
+        goal = recipe.scope == "goal"  # a global obstacle never has templates
+        templates = clean([*recipe.instance, *resp.screen_instance]) if goal else []
+        recipe.instance = tuple(templates)
+        if recipe.policy_id is None:  # already serve-only
+            return
+        if not self._instance_verified(ctx, templates):
+            recipe.policy_id = None
+            return
         self._touched.add(recipe.policy_id)
         self._store.update_policy_recipe(
-            recipe.policy_id, serve.collapse_swipes(recipe.steps)
+            recipe.policy_id,
+            serve.collapse_swipes(recipe.steps),
+            instance_templates=templates if goal else None,
         )
-        return self._serve(ctx, {offset + i: f for i, f in fresh.items()})
 
     def _extend(self, ctx: ObsContext, recipe: Recipe) -> Action:
         """The recipe ended on its own screen: ask what's next and append it."""
@@ -277,15 +350,12 @@ class Discovery:
         resp, steps, fresh = out
         screen = self._known_screen(ctx, resp)
         if resp.is_obstacle:
-            self._start_ai_recipe(screen.id, resp, steps)
+            self._start_ai_recipe(ctx, screen.id, resp, steps)
             return self._serve(ctx, fresh)
         offset = len(recipe.steps)
         recipe.steps = [*recipe.steps, *steps]
         recipe.pos, recipe.source = offset, "ai"
-        self._touched.add(recipe.policy_id)
-        self._store.update_policy_recipe(
-            recipe.policy_id, serve.collapse_swipes(recipe.steps)
-        )
+        self._update_ai_recipe(ctx, recipe, resp)
         if resp.goal_reached:  # verified on the next screen, then learned
             recipe.claims_goal = True
         self._recipe = recipe

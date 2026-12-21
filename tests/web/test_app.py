@@ -105,3 +105,18 @@ def test_nav_links_devices(client):
 def test_devices_page_empty(client):
     r = client.get("/devices")
     assert r.status_code == 200 and "Aucun appareil" in r.text
+
+
+def test_screen_page_shows_instance_templates(client, seeded_store):
+    from adb_atlas.recipe import RecipeStep
+
+    sid = first_screen(seeded_store).id
+    seeded_store.save_policy(
+        goal="Ouvrir {contact}",
+        screen_id=sid,
+        recipe=[RecipeStep(type="back")],
+        scope="goal",
+        instance_templates=["{contact}"],
+    )
+    r = client.get(f"/screens/{sid}")
+    assert "propre à" in r.text and "{contact}" in r.text

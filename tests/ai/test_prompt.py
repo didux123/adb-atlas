@@ -148,3 +148,24 @@ def test_ai_query_action_requires_a_known_query():
 def test_prompt_says_packages_not_installed_are_refused():
     system = build_messages(make_req(), vision=False)[0]["content"]
     assert "a package not installed on the phone is refused" in system
+
+
+def test_prompt_explains_screen_instance():
+    system = build_messages(make_req(), vision=False)[0]["content"]
+    assert '"screen_instance"' in system
+    assert "screen_instance" in json.dumps(NavigatorResponse.model_json_schema())
+    for example in ("profile", "email thread", "product page"):
+        assert example in system  # app-agnostic examples
+
+
+def test_screen_instance_defaults_to_generic():
+    out = NavigatorResponse.model_validate(
+        {
+            "screen_name": "L",
+            "screen_description": "d",
+            "is_obstacle": False,
+            "actions": [],
+            "goal_reached": False,
+        }
+    )
+    assert out.screen_instance == []

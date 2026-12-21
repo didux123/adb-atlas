@@ -218,3 +218,30 @@ def test_rel_point_bounded():
     with pytest.raises(ValidationError):
         AiAction(type="tap", rel_point=(1.5, 0.2))
     AiAction(type="tap", rel_point=(0.5, 0.2))
+
+
+def test_unknown_screen_instance_variable_triggers_retry(monkeypatch):
+    bad = response_json(screen_instance=["{nope}"])
+    good = response_json(screen_instance=["{contact}"])
+    calls = []
+    patch(monkeypatch, [bad, good], calls)
+    out = LiteLLMNavigator("x").decide(
+        make_req(variables=[VariableInfo(name="contact", kind="text", value="Paul")])
+    )
+    assert out.screen_instance == ["{contact}"]
+    assert len(calls) == 2
+    assert "{nope}" in calls[1]["messages"][-1]["content"]
+
+
+def test_screen_instance_may_name_a_secret_or_file(monkeypatch):
+    good = response_json(screen_instance=["{code}", "{photo}"])
+    patch(monkeypatch, [good])
+    out = LiteLLMNavigator("x", max_retries=0).decide(
+        make_req(
+            variables=[
+                VariableInfo(name="code", kind="secret"),
+                VariableInfo(name="photo", kind="file", value="a.jpg"),
+            ]
+        )
+    )
+    assert out.screen_instance == ["{code}", "{photo}"]

@@ -15,6 +15,7 @@ from adb_atlas.ai.schema import (
     NavigatorResponse,
 )
 from adb_atlas.contract import VariableValue
+from adb_atlas.engine.instance import instance_error, invalid_templates
 from adb_atlas.templates import literal_leaks
 
 _FENCE = re.compile(
@@ -56,10 +57,11 @@ class LiteLLMNavigator:
         text_vars: dict[str, VariableValue] = {
             v.name: v.value for v in req.variables if v.kind == "text" and v.value
         }
+        names = {v.name for v in req.variables}
         error = ""
         for _ in range(self.max_retries + 1):
             content = self._complete(messages, trace)
-            checked = self._check(content, text_vars)
+            checked = self._check(content, text_vars, names)
             if isinstance(checked, NavigatorResponse):
                 trace.response = checked
                 return checked
@@ -113,7 +115,7 @@ class LiteLLMNavigator:
 
     @staticmethod
     def _check(
-        content: str, text_vars: dict[str, VariableValue]
+        content: str, text_vars: dict[str, VariableValue], names: set[str]
     ) -> NavigatorResponse | str:
         try:
             out = NavigatorResponse.model_validate_json(_strip_fences(content))
@@ -126,9 +128,12 @@ class LiteLLMNavigator:
                     if name not in leaked:
                         leaked.append(name)
         if leaked:
-            names = ", ".join(leaked)
+            listed = ", ".join(leaked)
             return (
                 "Your text_template contains the literal value of variable(s) "
-                f"{names}. Use the {{name}} template instead of the value."
+                f"{listed}. Use the {{name}} template instead of the value."
             )
+        bad = invalid_templates(out.screen_instance, names)
+        if bad:
+            return instance_error(bad)
         return out

@@ -488,3 +488,36 @@ def test_find_screens(store, abc):
     assert [s.id for s in atlas.find_screens(PKG, "screen b")] == [abc["B"]]
     assert [s.id for s in atlas.find_screens(PKG, "OF C")] == [abc["C"]]
     assert atlas.find_screens(PKG, "nothing") == []
+
+
+# ---- instance-specific screens (task 15) ------------------------------------------
+
+
+@pytest.mark.parametrize("templates", [["{contact}"], []])
+def test_navigate_excludes_edges_into_instance_screens(store, abc, templates):
+    """No variables in graph navigation: a screen specific to a variable instance
+    (recipe screen or terminal of such a policy) is never entered."""
+    policy = store.save_policy(
+        scope="goal",
+        goal="Envoyer {message} à {contact}",
+        screen_id=abc["B"],
+        recipe=[BACK],
+        instance_templates=templates,
+    )
+    store.set_terminal_screen(policy.id, abc["C"])
+    fab = tap_on("A", "start_chat_fab")
+    store.record_transition(abc["A"], abc["B"], "x", fab)
+    store.record_transition(abc["D"], abc["C"], "x", BACK)
+    fx = store.goal_side_effect_steps(PKG)
+    assert fx.instance_screens == (
+        frozenset({abc["B"], abc["C"]}) if templates else frozenset()
+    )
+    atlas, nav = nav_atlas(store)
+    a = atlas.navigate("d", abc["B"]).next_step(o("A"))
+    b = atlas.navigate("d", abc["C"]).next_step(o("D"))
+    if templates:
+        assert a.type == "failed" and "no known path" in a.reason
+        assert b.type == "failed" and "no known path" in b.reason
+    else:
+        assert a.type == "tap" and b.type == "back"
+    assert nav.requests == []

@@ -16,9 +16,13 @@ Source = Literal["atlas", "ai"]
 
 @dataclass
 class Recipe:
-    """The policy being served on its screen, one step at a time."""
+    """The policy being served on its screen, one step at a time.
 
-    policy_id: int
+    `policy_id` None: a serve-only recipe (an AI answer for this visit that was
+    not stored, see Discovery._start_ai_recipe); it is never confirmed or failed.
+    """
+
+    policy_id: int | None
     screen_id: int
     steps: list[RecipeStep]
     completes_goal: bool
@@ -28,6 +32,9 @@ class Recipe:
     scrolls: int = 0  # swipes re-served in this screen visit (scroll-until-visible)
     terminal: int | None = None  # screen proving the goal reached (completes_goal)
     claims_goal: bool = False  # AI said its steps reach the goal: verify, then learn
+    instance: tuple[str, ...] = ()  # goal variables the screen is specific to
+    # replayed from the atlas: the instance is checked again before each step
+    check_instance: bool = False
 
 
 @dataclass
@@ -46,7 +53,7 @@ class Pending:
     """Last served recipe step, learned from at the next observation."""
 
     step: RecipeStep
-    policy_id: int
+    policy_id: int | None  # None: serve-only recipe
     scope: str
     row_id: int
     screen_id: int
@@ -92,7 +99,8 @@ class Ledger:
     """
 
     def __init__(self) -> None:
-        self._rows: dict[int, tuple[int, str]] = {}  # row → (policy, scope)
+        # row → (policy, scope); policy None: a serve-only recipe's step
+        self._rows: dict[int, tuple[int | None, str]] = {}
 
     def mark(self, pending: Pending) -> None:
         self._rows.setdefault(pending.row_id, (pending.policy_id, pending.scope))
@@ -100,13 +108,17 @@ class Ledger:
     def unmark(self, row_id: int) -> None:
         self._rows.pop(row_id, None)
 
-    def _ordered(self) -> list[tuple[int, str]]:
+    def _ordered(self) -> list[tuple[int | None, str]]:
         return [self._rows[row] for row in sorted(self._rows)]
 
     def policy_ids(self) -> list[int]:
-        return list(dict.fromkeys(policy for policy, _ in self._ordered()))
+        """Stored policies to confirm (serve-only steps have none)."""
+        ordered = (policy for policy, _ in self._ordered() if policy is not None)
+        return list(dict.fromkeys(ordered))
 
     def last_goal_policy(self) -> int | None:
-        """Last executed goal-scoped policy (never a global obstacle)."""
+        """Last executed goal-scoped policy (never a global obstacle). None also
+        when the last goal step was served only: the goal is then credited to no
+        stored policy (an earlier one did not complete it)."""
         goal = [policy for policy, scope in self._ordered() if scope == "goal"]
         return goal[-1] if goal else None

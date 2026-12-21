@@ -177,3 +177,22 @@ def test_ai_calls_on_postgres_notify_and_cascade(pg_store):
     with pg_store._sessions.begin() as s:
         s.execute(delete(Run).where(Run.id == run_id))
     assert pg_store.ai_calls(run_id) == []
+
+
+def test_instance_templates_on_postgres(pg_store):
+    fp = Fingerprint("k-inst", frozenset({"a"}), False)
+    screen = pg_store.upsert_screen(fp, "com.m", ".Main", **KW)
+    p = pg_store.save_policy(
+        goal="G",
+        screen_id=screen.id,
+        recipe=[RecipeStep(type="back")],
+        scope="goal",
+        instance_templates=["{contact}"],
+    )
+    assert pg_store.get_policy("G", screen.id).instance_templates == ("{contact}",)
+    with pg_store.engine.connect() as conn:
+        kind = conn.execute(
+            text("SELECT jsonb_typeof(instance_templates) FROM policies WHERE id=:i"),
+            {"i": p.id},
+        ).scalar_one()
+    assert kind == "array"
