@@ -65,6 +65,22 @@ def parse_vars(variables: list[str], secrets: list[str]) -> dict[str, VariableVa
     return out
 
 
+def _redact(text: str, variables: dict[str, VariableValue]) -> str:
+    """Mask every Secret value (whole token) of the run."""
+    values = sorted(
+        {
+            v.reveal()
+            for v in variables.values()
+            if isinstance(v, Secret) and v.reveal()
+        },
+        key=len,
+        reverse=True,
+    )
+    for value in values:
+        text = re.sub(rf"(?<!\w){re.escape(value)}(?!\w)", "***", text)
+    return text
+
+
 def _describe(action: Action) -> str:
     """One line; never prints typed text (it may be a secret)."""
     target = ""
@@ -97,6 +113,10 @@ def run(
     max_steps: Annotated[
         int | None, typer.Option("--max-steps", help="Step limit (engine default)")
     ] = None,
+    verbose: Annotated[
+        bool,
+        typer.Option("--verbose", help="Include error messages (secrets masked)"),
+    ] = False,
     app_package: Annotated[
         str | None, typer.Option("--app", help="Package to launch first")
     ] = None,
@@ -134,7 +154,8 @@ def run(
         typer.echo("aborted")
         code = 130
     except Exception as e:  # noqa: BLE001  # keep the run from staying "running"
-        typer.echo(f"error: {type(e).__name__}: {e}", err=True)
+        detail = f": {_redact(str(e), variables)}" if verbose else ""
+        typer.echo(f"error: {type(e).__name__}{detail}", err=True)
         code = 1
     finally:
         try:

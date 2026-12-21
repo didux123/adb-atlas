@@ -180,7 +180,19 @@ def test_ctrl_c_aborts_cleanly(stubs):
 def test_exception_aborts_run_and_exits_1(stubs):
     _, run, _ = stubs([RuntimeError("boom")])
     r = invoke()
-    assert r.exit_code == 1 and run.finished == "aborted" and "boom" in r.output
+    assert r.exit_code == 1 and run.finished == "aborted"
+    assert "error: RuntimeError" in r.output and "boom" not in r.output
+    stubs([RuntimeError("boom")])
+    r = invoke("--verbose")
+    assert "error: RuntimeError: boom" in r.output
+
+
+def test_secret_never_in_error_output(stubs):
+    for flags in ([], ["--verbose"]):
+        stubs([RuntimeError("bad code s3cr3t here")])
+        r = invoke("--secret", "c=s3cr3t", *flags)
+        assert "s3cr3t" not in r.output and r.exit_code == 1
+    assert "bad code *** here" in r.output
 
 
 def test_observe_exception_aborts_run(stubs):
@@ -330,3 +342,4 @@ def test_full_run_ends_in_done(monkeypatch, store):
     assert r.exit_code == 0, r.output
     assert ("send_keys", "Salut à toi") in phone.calls
     assert "done" in r.output
+    assert store.recent_runs()[0]["status"] == "done"  # finally did not overwrite it
