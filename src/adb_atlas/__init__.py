@@ -2,6 +2,7 @@
 
 from adb_atlas.atlas import Atlas, AtlasConfig
 from adb_atlas.contract import Action, File, Observation, Outcome, Secret
+from adb_atlas.engine.navigate import NavigationRun
 from adb_atlas.engine.run import Run, RunFinishedError
 
 __all__ = [
@@ -9,6 +10,7 @@ __all__ = [
     "Atlas",
     "AtlasConfig",
     "File",
+    "NavigationRun",
     "Observation",
     "Outcome",
     "Run",

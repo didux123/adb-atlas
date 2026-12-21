@@ -358,3 +358,176 @@ def test_full_run_ends_in_done(monkeypatch, store):
     assert ("send_keys", "Salut à toi") in phone.calls
     assert "done" in r.output
     assert store.recent_runs()[0]["status"] == "done"  # finally did not overwrite it
+
+
+# ---- navigate --------------------------------------------------------------------
+
+
+class StubNavAtlas(StubAtlas):
+    def __init__(self, run, home=None):
+        super().__init__(run)
+        self.home = home
+        self.navigated = None
+
+    def home_screen(self, package):
+        return self.home
+
+    def navigate(self, device_id, target_screen_id, variables=None):
+        if target_screen_id == 404:
+            raise ValueError("unknown screen 404")
+        self.navigated = (device_id, target_screen_id)
+        return self.run
+
+
+@pytest.fixture
+def nav_stubs(monkeypatch):
+    def install(actions, home=None):
+        run = StubRun(actions)
+        atlas = StubNavAtlas(run, home)
+        driver = StubDriver()
+        monkeypatch.setattr(
+            cli_mod,
+            "make_atlas",
+            lambda max_steps=None: (setattr(atlas, "max_steps", max_steps), atlas)[1],
+        )
+        monkeypatch.setattr(cli_mod, "make_driver", lambda serial: driver)
+        return atlas, run, driver
+
+    return install
+
+
+def nav_invoke(*args):
+    return runner.invoke(app, ["navigate", "--device", "S", *args])
+
+
+def test_navigate_to_screen(nav_stubs):
+    atlas, run, driver = nav_stubs([act("back"), act("done")])
+    r = nav_invoke("--to", "7", "--max-steps", "5")
+    assert r.exit_code == 0, r.output
+    assert atlas.navigated == ("S", 7) and atlas.max_steps == 5
+    assert driver.executed == ["back"] and run.finished == "done"
+    assert atlas.started is None  # never a goal run
+
+
+def test_navigate_home_uses_home_screen(nav_stubs):
+    atlas, _run, _ = nav_stubs([act("done")], home=3)
+    assert nav_invoke("--home", "--app", "com.x").exit_code == 0
+    assert atlas.navigated == ("S", 3)
+
+
+def test_navigate_failures(nav_stubs):
+    _, run, _ = nav_stubs([act("failed", reason="no known path from A to B")])
+    r = nav_invoke("--to", "1")
+    assert r.exit_code == 1 and run.finished == "failed" and "no known path" in r.output
+    nav_stubs([], home=None)
+    r = nav_invoke("--home", "--app", "com.none")
+    assert r.exit_code == 1 and "no known screen" in r.output
+    nav_stubs([])
+    r = nav_invoke("--to", "404")
+    assert r.exit_code == 1 and "unknown screen 404" in r.output
+
+
+def test_navigate_exception_aborts_and_hides_details(nav_stubs):
+    _, run, _ = nav_stubs([RuntimeError("boom")])
+    r = nav_invoke("--to", "1")
+    assert r.exit_code == 1 and run.finished == "aborted"
+    assert "error: RuntimeError" in r.output and "boom" not in r.output
+    nav_stubs([RuntimeError("boom")])
+    assert "RuntimeError: boom" in nav_invoke("--to", "1", "--verbose").output
+
+
+def test_navigate_bad_arguments(nav_stubs):
+    nav_stubs([])
+    assert nav_invoke().exit_code == 2
+    assert nav_invoke("--to", "1", "--home", "--app", "x").exit_code == 2
+    assert nav_invoke("--home").exit_code == 2
+    assert nav_invoke("--to", "1", "--app", "x").exit_code == 2
+
+
+def test_navigate_home_full_loop(monkeypatch, store):
+    from fake_device import FakeDevice
+
+    from adb_atlas.drivers.adb import AdbDriver
+    from adb_atlas.recipe import RecipeStep
+
+    fab = idx("messages_list_3.xml", "start_chat_fab")
+    learn = FakeNavigator(
+        [
+            NavigatorResponse(
+                screen_name="Liste",
+                screen_description="d",
+                is_obstacle=False,
+                actions=[AiAction(type="tap", element_index=fab)],
+                goal_reached=False,
+            ),
+            NavigatorResponse(
+                screen_name="Conversation",
+                screen_description="d",
+                is_obstacle=False,
+                actions=[],
+                goal_reached=True,
+            ),
+        ]
+    )
+    from adb_atlas.contract import Observation
+
+    def ob(name):
+        return Observation(
+            ui_dump=dump(name),
+            package="com.google.android.apps.messaging",
+            activity=".Conv",
+            screen_size=(1080, 2400),
+        )
+
+    learner = Atlas(AtlasConfig(db_url=store.db_url), navigator=learn, store=store)
+    r1 = learner.start_run("S", "Ouvrir une conversation", {})
+    assert r1.next_step(ob("messages_list_3.xml")).type == "tap"
+    r1.report(Outcome(ok=True))
+    assert r1.next_step(ob("conversation_empty.xml")).type == "done"
+    screens, _ = store.app_graph("com.google.android.apps.messaging")
+    ids = {s.name: s.id for s in screens}
+    store.record_transition(
+        ids["Conversation"], ids["Liste"], "other", RecipeStep(type="back")
+    )
+
+    nav = FakeNavigator([])
+    atlas = Atlas(AtlasConfig(db_url=store.db_url), navigator=nav, store=store)
+
+    class Phone(FakeDevice):
+        backed = False
+
+        def dump_hierarchy(self):
+            return dump(
+                "messages_list_3.xml" if self.backed else "conversation_empty.xml"
+            )
+
+        def app_current(self):
+            return {"package": "com.google.android.apps.messaging", "activity": ".Conv"}
+
+        def press(self, key):
+            super().press(key)
+            self.backed = key == "back"
+
+    phone = Phone()
+    monkeypatch.setattr(cli_mod, "make_atlas", lambda max_steps=None: atlas)
+    monkeypatch.setattr(
+        cli_mod,
+        "make_driver",
+        lambda serial: AdbDriver(serial, device=phone, sleep=lambda s: None),
+    )
+    r = runner.invoke(
+        app,
+        [
+            "navigate",
+            "--device",
+            "S",
+            "--home",
+            "--app",
+            "com.google.android.apps.messaging",
+        ],
+    )
+    assert r.exit_code == 0, r.output
+    assert ("press", "back") in phone.calls and "done" in r.output
+    assert nav.requests == []
+    goal = f"navigate:{ids['Liste']}"
+    assert [r["status"] for r in store.recent_runs() if r["goal"] == goal] == ["done"]

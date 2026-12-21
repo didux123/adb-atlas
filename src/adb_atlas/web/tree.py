@@ -2,10 +2,11 @@
 
 from __future__ import annotations
 
-from collections import Counter, deque
+from collections import deque
 from dataclasses import dataclass, field
 from typing import Any
 
+from adb_atlas.knowledge.graph import default_root
 from adb_atlas.knowledge.store import ScreenRecord
 
 
@@ -16,21 +17,6 @@ class TreeNode:
     is_obstacle: bool
     children: list[TreeNode] = field(default_factory=list)
     links: list[int] = field(default_factory=list)  # edges to already-shown screens
-
-
-def _default_root(
-    screens: list[ScreenRecord], transitions: list[dict[str, Any]]
-) -> int:
-    launches: Counter[int] = Counter()
-    for t in transitions:
-        if (t.get("action") or {}).get("type") == "launch_app":
-            launches[t["to_screen"]] += t.get("count", 1)
-    known = {s.id for s in screens}
-    ranked = [(n, sid) for sid, n in launches.items() if sid in known]
-    if ranked:
-        # most frequent; ties go to the earliest screen
-        return max(ranked, key=lambda p: (p[0], -p[1]))[1]
-    return min(s.id for s in screens)  # ids grow with first_seen
 
 
 def build_tree(
@@ -71,7 +57,8 @@ def build_tree(
                     queue.append(child)
         return top
 
-    start = root_id if root_id in by_id else _default_root(screens, transitions)
+    start = root_id if root_id in by_id else default_root(screens, transitions)
+    assert start is not None
     roots = [grow(start)]
     for s in sorted(screens, key=lambda s: s.id):
         if s.id not in placed:

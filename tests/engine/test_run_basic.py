@@ -402,8 +402,11 @@ def test_finish_and_calls_after_finish(atlas_factory, store):
 
 
 def test_atlas_requires_model_or_navigator(store):
-    with pytest.raises(ValueError):
-        Atlas(AtlasConfig(db_url=store.db_url), store=store)
+    # checked when a goal run starts (graph navigation needs no AI), before any row
+    atlas = Atlas(AtlasConfig(db_url=store.db_url), store=store)
+    with pytest.raises(ValueError, match="model is required"):
+        atlas.start_run("d", "G", {})
+    assert store.recent_runs() == []
 
 
 def test_config_from_env(monkeypatch):

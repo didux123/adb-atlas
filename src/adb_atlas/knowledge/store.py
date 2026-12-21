@@ -269,6 +269,11 @@ class AtlasStore:
             assert screen is not None
             return _screen_record(screen)
 
+    def get_screen(self, screen_id: int) -> ScreenRecord | None:
+        with self._sessions() as session:
+            row = session.get(Screen, screen_id)
+            return _screen_record(row) if row is not None else None
+
     def upsert_screen(
         self,
         fp: Fingerprint,

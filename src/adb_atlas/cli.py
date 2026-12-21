@@ -126,12 +126,31 @@ def run(
     atlas = make_atlas(max_steps)
     driver = make_driver(device)
     run_ = atlas.start_run(device, goal, variables)
+    launch = (
+        Action(type="launch_app", package=app_package, source="atlas")
+        if app_package
+        else None
+    )
+    code = _drive(run_, driver, variables, verbose, launch)
+    if code:
+        raise typer.Exit(code)
+
+
+def _drive(
+    run_: Any,
+    driver: Any,
+    variables: dict[str, VariableValue],
+    verbose: bool,
+    launch: Action | None = None,
+) -> int:
+    """Observe → next_step → execute until done/failed; returns the exit code.
+
+    Shared by `run` and `navigate`; the run never stays "running".
+    """
     code = 0
     try:
-        if app_package:
-            driver.execute(
-                Action(type="launch_app", package=app_package, source="atlas")
-            )
+        if launch is not None:
+            driver.execute(launch)
         while True:
             action = run_.next_step(driver.observe())
             typer.echo(_describe(action))
@@ -162,6 +181,47 @@ def run(
             run_.finish("aborted")  # no-op/raises if already finished
         except RunFinishedError:
             pass
+    return code
+
+
+@app.command()
+def navigate(
+    device: Annotated[str, typer.Option(help="ADB serial")],
+    to: Annotated[
+        int | None, typer.Option("--to", help="Target screen id (see the web UI)")
+    ] = None,
+    home: Annotated[
+        bool, typer.Option("--home", help="Go to the app's home screen (needs --app)")
+    ] = False,
+    app_package: Annotated[
+        str | None, typer.Option("--app", help="Package whose home --home targets")
+    ] = None,
+    max_steps: Annotated[
+        int | None, typer.Option("--max-steps", help="Step limit (engine default)")
+    ] = None,
+    verbose: Annotated[
+        bool,
+        typer.Option("--verbose", help="Include error messages"),
+    ] = False,
+) -> None:
+    """Go to a known screen along recorded transitions, without any AI call."""
+    if (to is None) == (not home):
+        raise typer.BadParameter("give exactly one of --to or --home")
+    if home and not app_package:
+        raise typer.BadParameter("--home needs --app", param_hint="--app")
+    if to is not None and app_package:
+        raise typer.BadParameter("--app only goes with --home", param_hint="--app")
+    atlas = make_atlas(max_steps)
+    target = to if to is not None else atlas.home_screen(app_package or "")
+    if target is None:
+        typer.echo(f"no known screen for {app_package}", err=True)
+        raise typer.Exit(1)
+    try:
+        run_ = atlas.navigate(device, target)
+    except ValueError as e:  # unknown screen id
+        typer.echo(f"error: {e}", err=True)
+        raise typer.Exit(1) from None
+    code = _drive(run_, make_driver(device), {}, verbose)
     if code:
         raise typer.Exit(code)
 

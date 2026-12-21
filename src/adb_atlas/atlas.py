@@ -10,9 +10,11 @@ from datetime import timedelta
 from adb_atlas.ai.navigator import LiteLLMNavigator
 from adb_atlas.ai.schema import Navigator
 from adb_atlas.contract import VariableValue
+from adb_atlas.engine.navigate import NavigationRun, navigation_goal
 from adb_atlas.engine.run import Run
 from adb_atlas.engine.serve import mask_variables
-from adb_atlas.knowledge.store import AtlasStore
+from adb_atlas.knowledge.graph import default_root
+from adb_atlas.knowledge.store import AtlasStore, ScreenRecord
 
 _FALSE = {"0", "false", "no", "off"}
 
@@ -49,15 +51,20 @@ class Atlas:
         navigator: Navigator | None = None,
         store: AtlasStore | None = None,
     ) -> None:
-        if navigator is None:
-            if not config.model:
+        self.config = config
+        self._navigator = navigator
+        self.store = store if store is not None else AtlasStore(config.db_url)
+
+    @property
+    def navigator(self) -> Navigator:
+        """The AI, built on first use: graph navigation never needs one."""
+        if self._navigator is None:
+            if not self.config.model:
                 raise ValueError(
                     "AtlasConfig.model is required when no navigator is given"
                 )
-            navigator = LiteLLMNavigator(config.model, config.vision)
-        self.config = config
-        self.navigator = navigator
-        self.store = store if store is not None else AtlasStore(config.db_url)
+            self._navigator = LiteLLMNavigator(self.config.model, self.config.vision)
+        return self._navigator
 
     @classmethod
     def from_env(cls) -> Atlas:
@@ -68,6 +75,7 @@ class Atlas:
     ) -> Run:
         if not goal.strip():
             raise ValueError("goal must not be empty")
+        navigator = self.navigator  # fails before a run row is created
         self.store.expire_stale_runs(self.config.run_timeout)
         run_id = self.store.create_run(device_id, goal, mask_variables(variables))
         return Run(
@@ -77,5 +85,47 @@ class Atlas:
             variables=variables,
             config=self.config,
             store=self.store,
-            navigator=self.navigator,
+            navigator=navigator,
+        )
+
+    # ---- graph navigation (no AI) ----------------------------------------------------
+
+    def home_screen(self, package: str) -> int | None:
+        """The app's home: target of its most frequent launch_app transition, else its
+        first screen (same rule as the web tree). None if the app is unknown."""
+        screens, transitions = self.store.app_graph(package)
+        return default_root(screens, transitions)
+
+    def find_screens(self, package: str, query: str = "") -> list[ScreenRecord]:
+        """Screens of the app whose name or description contains `query` (any case)."""
+        screens, _ = self.store.app_graph(package)
+        needle = query.casefold()
+        return [
+            s
+            for s in screens
+            if needle in s.name.casefold() or needle in s.description.casefold()
+        ]
+
+    def navigate(
+        self,
+        device_id: str,
+        target_screen_id: int,
+        variables: Mapping[str, VariableValue] | None = None,
+    ) -> NavigationRun:
+        """Drive to a known screen along recorded transitions, without any AI call."""
+        target = self.store.get_screen(target_screen_id)
+        if target is None:
+            raise ValueError(f"unknown screen {target_screen_id}")
+        values = dict(variables or {})
+        self.store.expire_stale_runs(self.config.run_timeout)
+        run_id = self.store.create_run(
+            device_id, navigation_goal(target.id), mask_variables(values)
+        )
+        return NavigationRun(
+            run_id=run_id,
+            device_id=device_id,
+            target=target,
+            variables=values,
+            config=self.config,
+            store=self.store,
         )
