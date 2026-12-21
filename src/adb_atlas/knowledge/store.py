@@ -196,6 +196,8 @@ def _action_hash(action: RecipeStep) -> str:
     # `need` (task 17) is metadata of a step, not its identity: hashes stay stable;
     # `cold` (task 18) counts only when set, so older warm steps keep their hash
     exclude = {"need"} if action.cold else {"need", "cold"}
+    if action.adjust is None:  # task 22: older steps keep their hash
+        exclude.add("adjust")
     blob = json.dumps(
         action.model_dump(mode="json", exclude=exclude),
         sort_keys=True,

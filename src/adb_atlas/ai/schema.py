@@ -5,6 +5,7 @@ from typing import Annotated, Any, Literal, Protocol
 
 from pydantic import BaseModel, Field, field_validator, model_validator
 
+from adb_atlas.adjust import AdjustPart, Orientation
 from adb_atlas.contract import GenerateSpec, MissingVariable, QueryKind, ResolvableSpec
 from adb_atlas.generate import text_value_problem
 from adb_atlas.templates import literal_leaks
@@ -55,6 +56,7 @@ AiActionType = Literal[
     "push_file",
     "need_variable",
     "query",
+    "adjust",
 ]
 
 
@@ -75,10 +77,51 @@ class AiAction(BaseModel):
     missing: MissingVariable | None = None
     field_role: str | None = None
     query: QueryKind | None = None
+    # adjust (task 22): set a wheel / picker / +- stepper to a goal variable
+    control_index: int | None = Field(
+        default=None,
+        description="adjust: #N of the wheel/picker to swipe (or use inc/dec_index).",
+    )
+    value_index: int | None = Field(
+        default=None,
+        description="adjust: #N of the non-editable element showing the current "
+        "value (may be the wheel itself or its centre item).",
+    )
+    inc_index: int | None = Field(
+        default=None, description="adjust: #N of the + button of a stepper."
+    )
+    dec_index: int | None = Field(
+        default=None, description="adjust: #N of the - button of a stepper."
+    )
+    orientation: Orientation | None = Field(
+        default=None, description="adjust: wheel axis (default vertical)."
+    )
+    target_template: str | None = Field(
+        default=None,
+        description='adjust: the goal variable to reach, e.g. "{birthday}".',
+    )
+    part: AdjustPart | None = Field(
+        default=None,
+        description="adjust: which part of the variable the control sets "
+        "(year, month, day, hour, minute; default whole).",
+    )
+    display: str | None = Field(
+        default=None,
+        description="adjust: how the target appears on this control when it shows "
+        'text, not numbers (e.g. "Oct" for a month wheel); else null.',
+    )
 
     @model_validator(mode="after")
     def _required_fields(self) -> "AiAction":
         t = self.type
+        if t == "adjust":
+            if self.value_index is None or not self.target_template:
+                raise ValueError("adjust requires value_index and target_template")
+            buttons = self.inc_index is not None and self.dec_index is not None
+            if self.control_index is None and not buttons:
+                raise ValueError(
+                    "adjust requires control_index or both inc_index and dec_index"
+                )
         if (
             t in ("tap", "long_press")
             and self.element_index is None

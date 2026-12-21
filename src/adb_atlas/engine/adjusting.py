@@ -1,0 +1,407 @@
+"""`adjust` steps (task 22), mixin of `Run`: set a wheel, picker or +/- stepper to
+a goal variable without the AI.
+
+The AI (or the stored recipe) only describes the control once: the node showing
+the value, the wheel to swipe or the +/- buttons, the target template and part.
+Atlas then serves plain `swipe` (direction + the wheel's bounds) or `tap`
+Actions, one per observation, reading the value from each new dump: the first
+action calibrates ("one swipe moves the value by how much?"), the next ones are
+computed (adjust.NumericCalibrator / TextStepper). The caller's loop never sees
+an `adjust` Action. The state lives in run memory, like a recipe cursor.
+
+Every failure (value unchanged both ways, oscillation, too many actions, value
+unreadable, no display) is handed back to the AI with a hint, the recipe's policy
+failing as for any recipe step.
+"""
+
+from __future__ import annotations
+
+import time
+from dataclasses import dataclass
+from typing import TYPE_CHECKING, Any, Literal
+
+from adb_atlas.adjust import (
+    MAX_TEXT_ACTIONS,
+    Done,
+    Failure,
+    Move,
+    NumericCalibrator,
+    TextStepper,
+    date_part,
+    fine_bounds,
+    node_text,
+    read_number,
+    value_node,
+)
+from adb_atlas.ai.schema import Navigator, NavigatorError
+from adb_atlas.contract import Action, MissingVariable, Target, VariableValue, printable
+from adb_atlas.engine import serve
+from adb_atlas.engine.state import ObsContext, Pending, Recipe, Source
+from adb_atlas.knowledge.store import AtlasStore
+from adb_atlas.recipe import AdjustSpec, RecipeStep
+from adb_atlas.templates import render
+
+# adjust steps that failed, could not be resolved, or ended their recipe without
+# serving any action, in one next_step: beyond this, the run fails (an AI that
+# keeps answering an adjust already done, or one that cannot be read, would
+# otherwise recurse)
+MAX_IDLE_ADJUSTS = 3
+DISPLAY_RETRY = 'answer with the adjust action and its "display"'
+
+_DIRECTIONS = {
+    ("vertical", 1): "up",
+    ("vertical", -1): "down",
+    ("horizontal", 1): "left",
+    ("horizontal", -1): "right",
+}
+
+
+def display_hint(spec: AdjustSpec) -> str:
+    return f"adjust display for {spec.target_template} part {spec.part}"
+
+
+@dataclass
+class AdjustState:
+    """The adjust step being served: which one, and its decider."""
+
+    recipe: Recipe
+    pos: int
+    step: RecipeStep
+    kind: Literal["numeric", "text"]
+    decider: NumericCalibrator | TextStepper
+    label: str  # e.g. "year 2008→1997" (never a Secret: refused before)
+    last_text: str
+    row: int | None = None  # run_step row of the last action served
+
+
+class Adjusting:
+    """Mixin of `Run`: serving an adjust step."""
+
+    id: str
+    _store: AtlasStore
+    _nav: Navigator
+    _steps: int
+    _variables: dict[str, VariableValue]
+    _recipe: Recipe | None
+    _pending: Pending | None
+    _last_row: int | None
+    _history: list[str]
+    _streak: int
+    _need_resume: str | None
+    _failed_pairs: set[tuple[int, int]]
+    _adjust: AdjustState | None
+    _adjust_idle: int
+    # display of a text adjust (screen, template, part) → value, this run only
+    _displays: dict[tuple[int, str, str], str | None]
+
+    if TYPE_CHECKING:
+
+        def _serve(
+            self, ctx: ObsContext, fresh: serve.Fresh | None = None
+        ) -> Action: ...
+        def _decide(self, ctx: ObsContext, hint: str | None) -> Action: ...
+        def _ask(
+            self, ctx: ObsContext, hint: str | None, *, serve_only: bool = False
+        ) -> Action: ...
+        def _repair(self, ctx: ObsContext) -> Action: ...
+        def _emit(
+            self, action: Action, ctx: ObsContext | None = None, **kw: Any
+        ) -> Action: ...
+        def _terminal(
+            self, status: Any, source: Any, reason: str, ctx: Any = None, **kw: Any
+        ) -> Action: ...
+        def _missing(self, step: RecipeStep, name: str) -> MissingVariable: ...
+        def _mark_served(self, recipe: Recipe) -> None: ...
+        def _fail_policy(self, policy_id: int | None) -> None: ...
+        def _request(self, *args: Any) -> Any: ...
+        def _apps_for_ai(self) -> tuple[list[str] | None, int]: ...
+        def _log_ai_call(self, *args: Any) -> None: ...
+
+    def _serve_adjust(
+        self,
+        ctx: ObsContext,
+        recipe: Recipe,
+        step: RecipeStep,
+        source: Source,
+        fresh: serve.Fresh | None,
+    ) -> Action:
+        spec = step.adjust
+        assert spec is not None and ctx.screen is not None
+        if self._adjust_idle >= MAX_IDLE_ADJUSTS:
+            self._adjust = None
+            self._recipe = None
+            return self._terminal("failed", "atlas", "adjust: no progress", ctx)
+        state = self._adjust
+        if not (
+            state is not None
+            and state.recipe is recipe
+            and state.pos == recipe.pos
+            and state.step is step
+            and state.row == self._last_row  # nothing else served since
+        ):
+            state = self._adjust = None
+        try:
+            rendered = render(spec.target_template, self._variables)
+        except KeyError as exc:  # a variable the caller did not give (task 17)
+            name = exc.args[0]
+            self._need_resume = name  # provide() resumes at this step
+            return self._emit(
+                Action(
+                    type="need_variable",
+                    missing=self._missing(step, name),
+                    source=source,
+                    screen_id=ctx.screen.id,
+                    reason=f"unknown variable {name}",
+                ),
+                ctx,
+            )
+        if serve.references_secret(spec.target_template, self._variables):
+            return self._adjust_failed(
+                ctx, recipe, step, "adjust refused: the target is a secret variable"
+            )
+        value = serve.resolve_ref(spec.value, ctx.root)
+        control = serve.resolve_ref(spec.control, ctx.root)
+        inc = serve.resolve_ref(spec.inc, ctx.root)
+        dec = serve.resolve_ref(spec.dec, ctx.root)
+        buttons = spec.inc is not None and spec.dec is not None
+        shown = value_node(value, control)
+        if (buttons and (inc is None or dec is None)) or (
+            not buttons and control is None
+        ):
+            self._adjust, self._adjust_idle = None, self._adjust_idle + 1
+            return self._repair(ctx)  # "selector not found", as for any step
+        text = printable(node_text(shown)).strip() if shown is not None else ""
+        if not text:
+            return self._adjust_failed(
+                ctx, recipe, step, "adjust failed: value not readable"
+            )
+        if state is None:
+            built = self._start_adjust(ctx, recipe, step, rendered, text, control)
+            if isinstance(built, Failure):
+                return self._adjust_failed(ctx, recipe, step, built.reason)
+            state = self._adjust = built
+        if text != state.last_text:  # the value moved: progress, not a loop
+            self._streak = 1
+            state.last_text = text
+        if state.kind == "numeric":
+            current = read_number(text, spec.part)
+            if current is None:
+                return self._adjust_failed(
+                    ctx, recipe, step, "adjust failed: value not readable"
+                )
+            assert isinstance(state.decider, NumericCalibrator)
+            decision = state.decider.step(current)
+        else:
+            assert isinstance(state.decider, TextStepper)
+            decision = state.decider.step(text)
+        if isinstance(decision, Failure):
+            return self._adjust_failed(ctx, recipe, step, decision.reason)
+        if isinstance(decision, Done):
+            return self._adjust_done(ctx, recipe, state, fresh)
+        return self._adjust_move(ctx, recipe, state, decision, source, control)
+
+    def _start_adjust(
+        self,
+        ctx: ObsContext,
+        recipe: Recipe,
+        step: RecipeStep,
+        rendered: str,
+        text: str,
+        control: Any,
+    ) -> AdjustState | Failure:
+        """Numeric when both the target part and the shown value are numbers,
+        else text (the AI's display of the target for this run)."""
+        spec = step.adjust
+        assert spec is not None
+        buttons = spec.inc is not None and spec.dec is not None
+        fine = (
+            not buttons
+            and control is not None
+            and fine_bounds(control, spec.orientation) is not None
+        )
+        name = "value" if spec.part == "whole" else spec.part
+        target = date_part(rendered, spec.part)
+        current = read_number(text, spec.part)
+        if current is not None and target is None and spec.part != "whole":
+            # a number is shown but the variable has no such part: never a
+            # text search over a numeric wheel
+            return Failure(
+                f"adjust failed: no {spec.part} in {spec.target_template} "
+                "(dates: dd/mm/yyyy, yyyy-mm-dd, dd-mm-yyyy, dd.mm.yyyy, hh:mm)"
+            )
+        if target is not None and current is not None:
+            calibrator = NumericCalibrator(target=target, fine=fine, buttons=buttons)
+            return AdjustState(
+                recipe,
+                recipe.pos,
+                step,
+                "numeric",
+                calibrator,
+                f"{name} {current}→{target}",
+                text,
+            )
+        display = self._adjust_display(ctx, recipe, spec)
+        if display is None:
+            return Failure(f"adjust failed: no display for {display_hint(spec)}")
+        stepper = TextStepper(display=display, gear="fine" if fine else "coarse")
+        return AdjustState(
+            recipe, recipe.pos, step, "text", stepper, f"{name} {text}→{display}", text
+        )
+
+    def _adjust_move(
+        self,
+        ctx: ObsContext,
+        recipe: Recipe,
+        state: AdjustState,
+        move: Move,
+        source: Source,
+        control: Any,
+    ) -> Action:
+        """Serve one swipe (wheel) or tap (+/- button), recorded and pending."""
+        spec = state.step.adjust
+        assert spec is not None and ctx.screen is not None
+        size = ctx.obs.screen_size
+        if spec.inc is not None and spec.dec is not None:
+            ref = spec.inc if move.sign > 0 else spec.dec
+            node = serve.resolve_ref(ref, ctx.root)
+            assert node is not None  # checked by _serve_adjust
+            verb, direction = "tap", None
+            target = serve.node_target(node, ref.selector, size)
+        else:
+            assert spec.control is not None and control is not None
+            bounds = control.bounds
+            if move.gear == "fine":
+                bounds = fine_bounds(control, spec.orientation) or bounds
+            verb, direction = "swipe", _DIRECTIONS[(spec.orientation, move.sign)]
+            x1, y1, x2, y2 = bounds
+            w, h = max(size[0], 1), max(size[1], 1)
+            rel = (
+                min(max((x1 + x2) / 2 / w, 0.0), 1.0),
+                min(max((y1 + y2) / 2 / h, 0.0), 1.0),
+            )
+            target = Target(
+                selector=spec.control.selector, bounds=bounds, rel_point=rel
+            )
+        done = state.decider.actions
+        if move.planned:
+            total = str(done - 1 + move.planned)
+        else:
+            total = str(MAX_TEXT_ACTIONS) if state.kind == "text" else "?"
+        action = Action(
+            type=verb,
+            target=target,
+            direction=direction,
+            source=source,
+            screen_id=ctx.screen_id,
+            confidence=serve.LOW_CONFIDENCE
+            if ctx.fp.sparse
+            else serve.CONFIDENCE[source],
+            reason=f"{ctx.screen.name} — adjust {state.label}: {verb} {done}/{total}",
+        )
+        self._emit(
+            action, ctx, policy_id=recipe.policy_id, pos=recipe.pos, step=state.step
+        )
+        assert self._last_row is not None
+        state.row = self._last_row
+        self._pending = Pending(
+            state.step,
+            recipe.policy_id,
+            recipe.scope,
+            self._last_row,
+            ctx.screen.id,
+            ctx.ident,
+            ctx.state,
+            ctx.fields,
+        )
+        return action
+
+    def _adjust_done(
+        self,
+        ctx: ObsContext,
+        recipe: Recipe,
+        state: AdjustState,
+        fresh: serve.Fresh | None,
+    ) -> Action:
+        """The value is reached: the recipe goes on (next step, or its end)."""
+        assert ctx.screen is not None
+        self._adjust = None
+        count = state.decider.actions
+        self._note(ctx, state.step, f"{state.label} reached in {count} actions")
+        recipe.pos += 1
+        self._mark_served(recipe)
+        if recipe.pos < len(recipe.steps):
+            return self._serve(ctx, fresh)
+        if count == 0:  # the recipe ends without any action: may ask the AI again
+            self._adjust_idle += 1
+        return self._decide(ctx, None)  # recipe end: extend, verify goal...
+
+    def _adjust_failed(
+        self, ctx: ObsContext, recipe: Recipe, step: RecipeStep, reason: str
+    ) -> Action:
+        """Hand back to the AI with the reason as hint; the policy fails as for
+        any recipe step that did not work (never replayed here in this run)."""
+        self._adjust = None
+        self._adjust_idle += 1
+        self._recipe = None
+        if recipe.policy_id is not None:
+            self._failed_pairs.add((recipe.policy_id, recipe.screen_id))
+        self._fail_policy(recipe.policy_id)
+        self._note(ctx, step, reason)
+        if self._adjust_idle >= MAX_IDLE_ADJUSTS:
+            return self._terminal("failed", "atlas", reason, ctx)
+        return self._ask(ctx, reason)
+
+    def _note(self, ctx: ObsContext, step: RecipeStep, text: str) -> None:
+        assert step.adjust is not None
+        name = ctx.screen.name if ctx.screen is not None else "?"
+        self._history.append(f"{name}: adjust {step.adjust.target_template} {text}")
+        self._history = self._history[-10:]
+
+    # ---- display (text values) ---------------------------------------------------------
+
+    def _adjust_display(
+        self, ctx: ObsContext, recipe: Recipe, spec: AdjustSpec
+    ) -> str | None:
+        """How the target appears on this control, for this run: given with the
+        AI's answer (never stored), else asked once per run and adjust step."""
+        key = (recipe.screen_id, spec.target_template, spec.part)
+        if spec.display:
+            self._displays[key] = spec.display
+        if key not in self._displays:
+            self._displays[key] = self._ask_display(ctx, spec)
+        return self._displays[key]
+
+    def _ask_display(self, ctx: ObsContext, spec: AdjustSpec) -> str | None:
+        """One AI call (one retry) whose only use is the adjust's `display`;
+        its other actions are ignored (the stored recipe goes on)."""
+        hint = display_hint(spec)
+        apps = self._apps_for_ai()
+        for _ in range(2):
+            req = self._request(ctx, hint, apps, None)
+            step_idx, started = self._steps, time.monotonic()
+            if hasattr(self._nav, "last_call"):  # never log a previous call's trace
+                try:
+                    self._nav.last_call = None  # type: ignore[attr-defined]
+                except AttributeError:
+                    pass
+            try:
+                resp = self._nav.decide(req)
+            except NavigatorError as exc:
+                self._log_ai_call(req, None, "error", str(exc), step_idx, started)
+                return None
+            display = next(
+                (
+                    printable(a.display).strip()
+                    for a in resp.actions
+                    if a.type == "adjust" and a.display and printable(a.display).strip()
+                ),
+                None,
+            )
+            if display is not None and len(display) <= serve.MAX_DISPLAY_LEN:
+                self._log_ai_call(req, resp, "ok", None, step_idx, started)
+                return display
+            self._log_ai_call(
+                req, resp, "invalid", "no adjust display", step_idx, started
+            )
+            hint = serve.join_hints(display_hint(spec), DISPLAY_RETRY)
+        return None

@@ -379,7 +379,8 @@ def test_transition_hash_ignores_default_cold(store):
     import hashlib
     import json
 
-    old = warm.model_dump(mode="json", exclude={"need", "cold"})
+    # fields added later (task 22 adjust) are left out too when unset
+    old = warm.model_dump(mode="json", exclude={"need", "cold", "adjust"})
     expected = hashlib.sha256(
         json.dumps(old, sort_keys=True, ensure_ascii=False).encode()
     ).hexdigest()

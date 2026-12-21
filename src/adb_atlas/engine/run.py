@@ -20,6 +20,7 @@ from adb_atlas.contract import (
     VariableValue,
 )
 from adb_atlas.engine import serve
+from adb_atlas.engine.adjusting import Adjusting, AdjustState
 from adb_atlas.engine.discover import ALREADY_SERVED_HINT, Discovery
 from adb_atlas.engine.generation import Generation
 from adb_atlas.engine.instances import Instances
@@ -37,7 +38,10 @@ if TYPE_CHECKING:
 
 # action types after which an unchanged screen is expected (not a failure); a swipe
 # may hit the end of a list; a query only asks the phone something
-NO_CHANGE_TYPES = frozenset({"wait", "push_file", "need_variable", "swipe", "query"})
+# an adjust action (task 22) changes a value its own loop reads, maybe nothing else
+NO_CHANGE_TYPES = frozenset(
+    {"wait", "push_file", "need_variable", "swipe", "query", "adjust"}
+)
 # the same action failing to execute this many times in a row ends the run
 MAX_SAME_EXEC_FAILURES = 3
 STUCK_PREFIX = "execution keeps failing: "
@@ -73,7 +77,7 @@ def expected_instance(recipe: Recipe) -> tuple[InstanceNode, ...]:
     return tuple(InstanceNode(template=n.template) for n in recipe.instance)
 
 
-class Run(Serving, Discovery, Generation, Queries, Replays, Instances):
+class Run(Serving, Adjusting, Discovery, Generation, Queries, Replays, Instances):
     def __init__(
         self,
         *,
@@ -165,6 +169,10 @@ class Run(Serving, Discovery, Generation, Queries, Replays, Instances):
         # (action key, consecutive failed reports of that same action)
         self._exec_failures: tuple[str, int] | None = None
         self._stuck: str | None = None  # "execution keeps failing" reason
+        # adjust step being served (task 22, engine/adjusting.py)
+        self._adjust: AdjustState | None = None
+        self._adjust_idle = 0  # adjusts ended without an action in this next_step
+        self._displays: dict[tuple[int, str, str], str | None] = {}
 
     # ---- public API ------------------------------------------------------------------
 
@@ -174,6 +182,7 @@ class Run(Serving, Discovery, Generation, Queries, Replays, Instances):
             self._store.upsert_device(self.device_id, obs.device_info)
         self._settle_query()
         self._failed_now = set()
+        self._adjust_idle = 0
         ctx = observe(obs, self._store, self._config)
         if self._stuck is not None:  # no extra penalty: report() already counted
             current = ctx if isinstance(ctx, ObsContext) else None

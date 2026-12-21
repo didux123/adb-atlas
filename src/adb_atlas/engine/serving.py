@@ -49,6 +49,14 @@ class Serving:
     if TYPE_CHECKING:
 
         def _repair(self, ctx: ObsContext) -> Action: ...
+        def _serve_adjust(
+            self,
+            ctx: ObsContext,
+            recipe: Recipe,
+            step: RecipeStep,
+            source: Source,
+            fresh: serve.Fresh | None,
+        ) -> Action: ...
         def _mark_served(self, recipe: Recipe) -> None: ...
         def _ensure_generated(self, ctx: ObsContext, names: set[str]) -> None: ...
         def _note_typed(self, ctx: ObsContext, template: str | None) -> None: ...
@@ -73,6 +81,8 @@ class Serving:
         else:
             self._ensure_generated(ctx, serve.recipe_variables([step]))
         source: Source = "ai" if fresh is not None else recipe.source
+        if step.type == "adjust":  # task 22: served as swipes/taps, no AI
+            return self._serve_adjust(ctx, recipe, step, source, fresh)
         target: Target | None = None
         if fresh is not None and pos in fresh:
             node, selector = fresh[pos]

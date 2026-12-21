@@ -135,14 +135,19 @@ class Instances:
     def _auto_nodes(
         self, ctx: ObsContext, steps: Iterable[RecipeStep]
     ) -> list[InstanceNode]:
-        """Automatic detection, minus the variables the recipe types on this
-        screen: a typed value echoes back (search results, recipient chips) and
-        proves nothing about the screen."""
+        """Automatic detection, minus the variables the recipe types or adjusts
+        on this screen: a typed value echoes back (search results, recipient
+        chips), an adjusted one ends up shown (task 22): neither proves anything
+        about the screen."""
         typed = {
             name
             for step in steps
-            if step.text_template
-            for name in TEMPLATE.findall(step.text_template)
+            for template in (
+                step.text_template,
+                step.adjust.target_template if step.adjust else None,
+            )
+            if template
+            for name in TEMPLATE.findall(template)
         }
         names = [n for n in self._detection_names() if n not in typed]
         found = detect_instance_nodes(names, self._variables, ctx.root)

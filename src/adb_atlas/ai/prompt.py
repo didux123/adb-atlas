@@ -74,11 +74,26 @@ new variables are now available.
 - Required fields per action type: tap / long_press: element_index or rel_point; \
 type_text: element_index + text_template; swipe: direction; launch_app: package; \
 push_file: file_var; need_variable: missing; query: query (installed_apps, \
-current_app or device_info); back / home / wait: nothing.
+current_app or device_info); adjust: value_index + target_template + \
+(control_index or inc_index + dec_index); back / home / wait: nothing.
 - swipe "direction" is the direction the FINGER moves: "up" scrolls content to reveal items further down a list/feed; "down" reveals items above (back to top / pull to refresh); "left"/"right" move horizontal pagers and carousels.
-- For a wheel, picker or carousel (a date or year wheel...), give at most 3 swipes in \
-a row, then you will see the result and can continue: one swipe may move by several \
-items. Any swipe after the 3rd in a row is dropped.
+- For a wheel, picker or +/- stepper that sets a value from a variable (a date, \
+year, month, time or quantity wheel...), never emit a series of swipes or taps: \
+emit ONE "adjust" action and Atlas turns the control itself until it shows the \
+target. Give "value_index" (the non-editable element showing the current value; \
+it may be the wheel itself), either "control_index" (the wheel to swipe, with \
+"orientation" vertical or horizontal) or "inc_index" and "dec_index" (the + and - \
+buttons), "target_template" (the goal variable, e.g. {{birthday}}, never a \
+literal value nor a secret) and "part" (year, month, day, hour, minute, or whole). \
+One adjust per control (a date with three wheels: three adjust actions), then the \
+action that validates. When the control shows text instead of numbers (month \
+names...), also give "display": how the target appears on it (e.g. "Oct"). Hint \
+"adjust display for {{variable}} part P": answer with that adjust action and its \
+"display". A hint starting with "adjust failed" means the control could not be \
+set that way: look again (another element, buttons instead of the wheel...).
+- For other carousels or lists, give at most 3 swipes in a row, then you will see \
+the result and can continue: one swipe may move by several items. Any swipe after \
+the 3rd in a row is dropped.
 - When "Atlas may create" variables are listed and a field needs one of them that \
 is not in Variables, do not use need_variable: reference it with its template (e.g. \
 {{username}}) in the recipe. For a "text" one, also give its value in "generated" \

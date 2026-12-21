@@ -4,13 +4,42 @@ import hashlib
 import json
 from typing import Literal
 
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 
+from adb_atlas.adjust import AdjustPart, Orientation
 from adb_atlas.contract import ActionType, MissingVariable, Selector
+
+# a recipe step may also be an `adjust` (task 22): Atlas serves it as plain
+# swipe/tap Actions, never as an Action of its own
+StepType = ActionType | Literal["adjust"]
+
+
+class NodeRef(BaseModel):
+    """A node of an adjust step: a selector without text or description (a
+    wheel's text is its value, it changes) and the node's rank among the nodes
+    that selector matches (three identical day/month/year wheels)."""
+
+    selector: Selector
+    rank: int = 0
+
+
+class AdjustSpec(BaseModel):
+    """What an `adjust` step sets and how (templates only, never values)."""
+
+    target_template: str  # e.g. "{birthday}"
+    part: AdjustPart = "whole"
+    orientation: Orientation = "vertical"
+    value: NodeRef  # non-editable node showing the current value
+    control: NodeRef | None = None  # the wheel to swipe, or:
+    inc: NodeRef | None = None  # + / - buttons
+    dec: NodeRef | None = None
+    # how the target looks on this screen (text values, e.g. "Oct"): this run
+    # only, value-derived, so never stored (excluded from every dump)
+    display: str | None = Field(default=None, exclude=True)
 
 
 class RecipeStep(BaseModel):
-    type: ActionType
+    type: StepType
     selectors: list[Selector] = []  # alternatives (e.g. per language), tried in order
     rel_point: tuple[float, float] | None = None
     text_template: str | None = None
@@ -24,6 +53,7 @@ class RecipeStep(BaseModel):
     need: MissingVariable | None = None
     # launch_app: cold start (force-stop then start); learned steps keep it
     cold: bool = False
+    adjust: AdjustSpec | None = None  # type "adjust" only (task 22)
 
 
 def step_signatures(step: RecipeStep) -> set[str]:
