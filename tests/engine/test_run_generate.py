@@ -413,3 +413,31 @@ def test_invalid_answer_to_generate_call_is_retried_then_caller_asked(atlas_fact
     assert len(nav.requests) == 3 and a.type == "need_variable"
     calls = run._store.ai_calls(run.id)
     assert [c["outcome"] for c in calls] == ["ok", "invalid", "invalid"]
+
+
+def test_stored_recipe_with_10_swipes_serves_three_at_replay(atlas_factory, store):
+    # a policy stored before the cap (e.g. the live 40-swipe year wheel)
+    nav = FakeNavigator([resp("Date", actions=[ai_tap(SEND)])])
+    run = atlas_factory(nav).start_run("d", GOAL, {})
+    run.next_step(obs("conversation_empty.xml"))
+    run.report(Outcome(ok=True))
+    run.finish("done")
+    screen_id = store.run_steps(run.id)[0]["screen_id"]
+    policy = store.get_policy(GOAL, screen_id)
+    store.update_policy_recipe(policy.id, [rs() for _ in range(10)])
+    assert len(store.get_policy(GOAL, screen_id).recipe) == 10
+
+    nav = FakeNavigator([resp("Date", actions=[ai_tap(SEND)])])
+    run = atlas_factory(nav).start_run("d", GOAL, {})
+    served = []
+    for _ in range(3):
+        a = run.next_step(obs("conversation_empty.xml"))
+        served.append((a.type, a.source))
+        run.report(Outcome(ok=True))
+    assert served == [("swipe", "atlas")] * 3
+    assert nav.requests == []
+    a = run.next_step(obs("conversation_empty.xml"))
+    assert len(nav.requests) == 1  # the AI is asked after the 3rd swipe
+    assert a.type == "tap"
+    stored = store.get_policy(GOAL, screen_id).recipe
+    assert sum(s.type == "swipe" for s in stored) <= 3  # re-saved capped

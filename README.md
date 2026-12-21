@@ -233,7 +233,7 @@ for nom, valeur in run.generated.items():
     garder(nom, valeur.reveal() if isinstance(valeur, Secret) else valeur)
 ```
 
-**Roues et carrousels.** Une recette de l'IA est coupée juste après **3 swipes consécutifs** (le reste est abandonné, avant d'être servi comme avant d'être stocké) : un swipe peut faire défiler plusieurs éléments (une roue d'années), une longue suite à l'aveugle dépasserait la cible. L'IA revoit l'écran après ces 3 swipes et continue. `start_run(..., max_steps=N)` change la limite d'étapes pour une exécution.
+**Roues et carrousels.** Une recette de l'IA est coupée juste après **3 swipes consécutifs** (le reste est abandonné, avant d'être servi comme avant d'être stocké ; une recette déjà stockée avec plus de swipes n'est rejouée que jusqu'au 3e, puis l'IA est consultée et la recette est réenregistrée coupée) : un swipe peut faire défiler plusieurs éléments (une roue d'années), une longue suite à l'aveugle dépasserait la cible. L'IA revoit l'écran après ces 3 swipes et continue. `start_run(..., max_steps=N)` change la limite d'étapes pour une exécution.
 
 ### Apprentissage et rejeu
 

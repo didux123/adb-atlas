@@ -98,10 +98,13 @@ class Replays:
         goal = policy.scope == "goal"
         if goal:  # another goal recipe starts: an interrupted one is over
             self._suspended = None
+        # task 21: a recipe stored before the swipe cap is served only up to its
+        # 3rd consecutive swipe; then it counts as finished on this screen and
+        # the AI is asked (extend/replace re-saves it capped)
         self._recipe = Recipe(
             policy.id,
             ctx.screen.id,
-            policy.recipe,
+            serve.cap_swipes(list(policy.recipe)),
             policy.completes_goal and goal,
             "atlas",
             policy.scope,
