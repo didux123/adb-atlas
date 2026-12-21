@@ -1,12 +1,231 @@
 # ADB Atlas
 
-Cerveau de navigation Android pour outils pilotés par ADB : reconnaît les écrans, apprend les chemins, consulte une IA (agnostique) sur les écrans inconnus.
+Cerveau de navigation pour outils qui pilotent des téléphones Android par ADB.
 
-Conception : [docs/superpowers/specs/2026-12-21-adb-atlas-design.md](docs/superpowers/specs/2026-12-21-adb-atlas-design.md)
+L'outil appelant donne un **but** (« Envoyer {message} à {contact} », « Poster {photo} avec la description {description} »), des **variables**, et ce qu'il voit à l'écran (dump UI Automator + capture). Atlas répond par **la prochaine action** à exécuter. Il :
 
-## Web viewer
+- reconnaît les écrans (indépendamment de la langue : le texte affiché n'entre pas dans l'empreinte) ;
+- apprend les chemins qui marchent et les rejoue ensuite **sans IA** ;
+- consulte une IA (n'importe quel fournisseur via LiteLLM) uniquement sur les écrans inconnus ;
+- sait aussi rejoindre un écran déjà connu **par le graphe**, sans aucun appel IA.
 
-`ATLAS_DB_URL=… uv run atlas web` serves a live, read-only view of the atlas on
-http://127.0.0.1:8765 (apps tree, screens, runs). No external assets. On PostgreSQL it needs a
-direct or session connection (LISTEN); on SQLite it polls. To watch it update, run
-`uv run python scripts/demo_seed.py` against the same database.
+Conception complète : [docs/superpowers/specs/2026-12-21-adb-atlas-design.md](docs/superpowers/specs/2026-12-21-adb-atlas-design.md).
+Validation sur téléphone : [docs/e2e-checklist.md](docs/e2e-checklist.md).
+
+## Installation
+
+Dans un autre projet (le dépôt est privé, il faut un accès SSH GitHub) :
+
+```bash
+uv add git+ssh://git@github.com/didux123/adb-atlas
+```
+
+Pour développer Atlas lui-même :
+
+```bash
+uv sync
+uv run pytest && uv run ruff check .
+```
+
+## Base de données
+
+Atlas stocke écrans, recettes et exécutions dans PostgreSQL. En local :
+
+```bash
+docker compose up -d db          # Postgres 16 sur localhost:54329 (user/mdp/base : atlas)
+cp .env.example .env             # puis exporter les variables (voir ci-dessous)
+uv run atlas db upgrade          # applique les migrations
+```
+
+Les tests qui ont besoin de Postgres **créent leur propre base temporaire** (`atlas_test_<id>`) et la suppriment ensuite : ils ne touchent jamais la base `atlas`. Il suffit de donner l'URL du **serveur** (base `/postgres`) :
+
+```bash
+export ATLAS_TEST_PG_URL=postgresql+psycopg://atlas:atlas@localhost:54329/postgres
+```
+
+## Configuration
+
+| Variable | Rôle |
+|---|---|
+| `ATLAS_DB_URL` | URL SQLAlchemy de la base (obligatoire), ex. `postgresql+psycopg://atlas:atlas@localhost:54329/atlas` |
+| `ATLAS_MODEL` | modèle IA au format LiteLLM `fournisseur/modèle`. Inutile pour la navigation par le graphe |
+| `ATLAS_VISION` | `1` (défaut) envoie aussi la capture à l'IA ; `0` pour un modèle sans images |
+
+Les clés des fournisseurs se mettent dans **la variable standard de chaque fournisseur** (Atlas ne les lit pas lui-même).
+
+### Changer de fournisseur IA
+
+Il suffit de changer `ATLAS_MODEL` et la clé correspondante ; rien d'autre. Les recettes déjà apprises ne dépendent pas du modèle.
+
+```bash
+# Mistral
+export ATLAS_MODEL=mistral/mistral-large-latest      MISTRAL_API_KEY=...
+# Gemini
+export ATLAS_MODEL=gemini/gemini-2.5-flash           GEMINI_API_KEY=...
+# OpenAI
+export ATLAS_MODEL=openai/gpt-4o                     OPENAI_API_KEY=...
+# Anthropic
+export ATLAS_MODEL=anthropic/claude-sonnet-4-5       ANTHROPIC_API_KEY=...
+# Ollama (local ; choisir un modèle à vision, sinon ATLAS_VISION=0)
+export ATLAS_MODEL=ollama/llama3.2-vision            OLLAMA_API_BASE=http://localhost:11434
+```
+
+Les noms de modèles évoluent : voir la liste LiteLLM de chaque fournisseur.
+
+## Intégration dans votre outil
+
+```python
+from adb_atlas import Atlas, AtlasConfig, File, Observation, Outcome, Secret
+
+atlas = Atlas.from_env()
+# ou : Atlas(AtlasConfig(db_url="postgresql+psycopg://…", model="mistral/mistral-large-latest"))
+
+run = atlas.start_run(
+    device_id="emulator-5554",                    # identifiant libre fourni par l'appelant
+    goal="Envoyer {message} à {contact}",         # modèle de but : chaîne STABLE entre exécutions
+    variables={"contact": "Paul", "message": "Salut"},
+    # autre exemple :
+    # goal="Poster {photo} avec la description {description}",
+    # variables={"photo": File("/chemin/local/plage.jpg"), "description": "Vacances"},
+)
+
+while True:
+    obs = Observation(
+        ui_dump=xml_str,              # sortie de `uiautomator dump`
+        screenshot=png_bytes,         # optionnel mais recommandé
+        package="com.google.android.apps.messaging",
+        activity=".ui.ConversationListActivity",   # optionnel (dumpsys)
+        screen_size=(1080, 2400),
+        locale="fr-FR",               # optionnel
+    )
+    action = run.next_step(obs)
+    if action.type in ("done", "failed"):
+        break
+    if action.type == "need_variable":
+        # fournir la valeur et continuer, ou abandonner (run.finish("aborted"))
+        run.provide({action.missing.name: demander(action.missing.description)})
+        continue
+    outcome = mon_outil.execute(action)           # l'appelant exécute l'action
+    run.report(outcome)                           # Outcome(ok=True) ou Outcome(ok=False, error="…")
+
+run.finish("done")    # optionnel si Atlas a déjà renvoyé done/failed
+```
+
+Contrat :
+
+- **C'est Atlas qui décide quand le but est atteint.** Il reconnaît l'écran final qu'il a appris (ex. le message apparaît dans la conversation) et renvoie `done`. L'outil appelant n'a pas besoin d'être intelligent : il boucle jusqu'à `done` ou `failed`. Un `done` de l'IA sur un écran inconnu devient l'écran terminal appris pour ce but.
+- `run.finish("aborted")` sert à **votre propre garde-fou** : votre outil s'arrête de lui-même (envoi final bloqué, annulation, Ctrl-C). Les étapes déjà exécutées sont quand même validées comme apprises ; la dernière action proposée mais non exécutée ne l'est pas.
+- `run.finish("done")` est un forçage facultatif : vous déclarez vous-même le but atteint.
+- Une exécution jamais terminée (crash) expire après `run_timeout` (30 min par défaut) et n'est pas validée.
+- Après `done`/`failed`, `next_step`/`report` lèvent `RunFinishedError`. Répéter `finish` avec le même statut est sans effet.
+- `max_steps` (30 par défaut, `AtlasConfig.max_steps`) borne la longueur d'une exécution : au-delà, `failed`.
+
+### Garde-fous : c'est à l'appelant
+
+Atlas trouve et apprend le chemin ; **il ne juge pas si une action est risquée**. Si votre outil ne doit pas envoyer, payer ou supprimer sans validation, c'est à lui de bloquer l'exécution de l'action concernée, puis d'appeler `run.finish("aborted")`.
+
+### Types de variables
+
+| Type | Usage |
+|---|---|
+| `str` | texte tel quel ; peut figurer dans l'objectif (`{contact}`) et dans les sélecteurs appris |
+| `Secret("…")` | mot de passe, code… **Jamais envoyé à l'IA, jamais stocké** (la base et la page web montrent `***`). Ne s'affiche pas dans `repr`/`str` |
+| `File("/chemin/local", mime=None)` | fichier à envoyer au téléphone, via l'action `push_file` |
+
+### Actions et ce que l'appelant doit faire
+
+`action.source` vaut `"atlas"` (rejouée depuis une recette apprise) ou `"ai"` (décidée par l'IA). `action.reason` donne une explication courte pour vos logs. Les coordonnées éventuelles sont dans `action.target` (`selector`, `bounds` résolus sur l'écran courant, `rel_point` de secours).
+
+| `type` | Ce que l'appelant fait |
+|---|---|
+| `tap` | taper sur `target` (centre de `bounds`) |
+| `long_press` | appui long sur `target` |
+| `type_text` | taper `action.text` (variables déjà résolues) dans le champ ciblé |
+| `swipe` | glisser dans `action.direction` = **la direction que prend le DOIGT** (`"up"` fait défiler vers les éléments plus bas). Atlas redemande un swipe tant que la cible n'est pas visible (jusqu'à `max_scrolls`) |
+| `back` | touche Retour |
+| `home` | touche Accueil |
+| `launch_app` | lancer `action.package` |
+| `wait` | dormir environ 1 s puis ré-observer (chargement, écran invalide) ; ne pas considérer comme une erreur |
+| `push_file` | copier `action.file_path` sur le téléphone (ex. `/sdcard/Pictures/…`) **et déclencher l'indexation média**, pour que la photo apparaisse **en premier** dans le sélecteur. La recette apprise dit alors « premier élément », valable quel que soit le fichier |
+| `need_variable` | une info manque (`action.missing.name`, `.description`) : appeler `run.provide({nom: valeur})` puis `next_step` à nouveau, ou abandonner avec `finish("aborted")` |
+| `done` | but atteint : arrêter la boucle |
+| `failed` | impossible (raison dans `action.reason`) ou `max_steps` dépassé : arrêter la boucle |
+
+Après chaque action exécutée, appelez `run.report(Outcome(ok=...))`. Un échec d'exécution (élément introuvable, exception ADB) doit être signalé avec `ok=False` : Atlas change alors de stratégie.
+
+### Apprentissage et rejeu
+
+- Les recettes sont rangées **par écran** et **par modèle de but** : clé = (modèle de but, écran). D'où l'importance d'un `goal` stable (« Envoyer {message} à {contact} », pas « Envoyer Salut à Paul »).
+- Plusieurs actions sur un même écran (taper le message, puis Envoyer) sont apprises ensemble ; l'état de l'écran (champ vide ou rempli, bouton actif ou non) est pris en compte pour ne pas rejouer la même action en boucle.
+- Les popups sont apprises comme **obstacles globaux** : franchies quel que soit le but.
+- La reconnaissance ignore les textes affichés (donc la langue) : changer la langue du téléphone ne duplique pas les écrans.
+- Au rejeu, si l'élément visé est hors de l'écran, Atlas fait défiler (swipe) jusqu'à ce qu'il apparaisse.
+- La 2e exécution d'un même but doit donc être entièrement `[atlas]`, sans appel IA.
+
+## Navigation par le graphe (sans IA)
+
+Quand le téléphone est quelque part dans une app connue et que vous voulez rejoindre un écran déjà vu (par exemple revenir à l'accueil de l'app après un but), Atlas suit les transitions enregistrées, **sans aucun appel IA** :
+
+```python
+home = atlas.home_screen("com.google.android.apps.messaging")   # id de l'écran d'accueil, ou None
+nav = atlas.navigate("emulator-5554", home)                    # NavigationRun
+
+while True:
+    action = nav.next_step(observation())      # même contrat que Run : next_step / report / finish
+    if action.type in ("done", "failed"):
+        break
+    nav.report(mon_outil.execute(action))
+
+screens = atlas.find_screens("com.google.android.apps.messaging", "conversation")
+# écrans de l'app dont le nom ou la description contient « conversation »
+```
+
+En ligne de commande : `atlas navigate --device SERIAL --home --app PACKAGE` ou `--to ID_ECRAN` (les ids se lisent sur la page web).
+
+Règles de sécurité : seules les arêtes **sans effet de bord** sont suivies. La navigation ne rejoue jamais le dernier tap d'un but, la validation d'un formulaire, ni un tap qui entre dans l'écran final d'un but. Elle peut donc répondre `failed` (« no known path ») plutôt que prendre un risque. Elle n'utilise ni saisie, ni fichier, ni variable manquante.
+
+Exemple d'enchaînement : exécuter un but (`run`), puis `atlas.navigate(device, atlas.home_screen(pkg))` pour revenir à l'accueil de l'app avant le but suivant.
+
+## Ligne de commande
+
+Le CLI est un petit outil de test qui pilote un vrai téléphone via `uiautomator2` ; en production, c'est votre outil qui exécute les actions.
+
+```bash
+# Un but sur le téléphone (--var k=v ; k=@/chemin envoie un fichier ; @@ pour un @ littéral)
+uv run atlas run --device SERIAL --goal "Envoyer {message} à {contact}" \
+    --var contact=Paul --var message=Salut --app com.google.android.apps.messaging
+uv run atlas run --device SERIAL --goal "Poster {photo} avec la description {description}" \
+    --var photo=@/chemin/plage.jpg --var description=Vacances
+uv run atlas run --device SERIAL --goal "Se connecter" --var login=moi --secret password=…
+
+# Rejoindre un écran connu, sans IA
+uv run atlas navigate --device SERIAL --home --app com.google.android.apps.messaging
+uv run atlas navigate --device SERIAL --to 42
+
+# Enregistrer l'écran courant comme fixture de test (dumps/NAME.xml + screens/NAME.png)
+uv run atlas record-fixture --device SERIAL --name conversation_list
+
+uv run atlas db upgrade     # migrations
+uv run atlas web            # page web en direct
+```
+
+Options utiles de `run` : `--max-steps N`, `--verbose` (affiche les messages d'erreur, secrets masqués), `--app PACKAGE` (lance l'app avant). Codes de sortie : 0 réussi, 1 échec, 2 variable manquante, 130 Ctrl-C (les deux derniers terminent l'exécution en `aborted`).
+
+## Page web
+
+```bash
+uv run atlas web                      # http://127.0.0.1:8765
+uv run atlas web --host 127.0.0.1 --port 8765
+```
+
+Vue en direct, en lecture seule : arbre des apps, écrans, recettes, exécutions et étapes. Sans ressource externe. Sur PostgreSQL elle utilise LISTEN (connexion directe ou de session) ; sur SQLite elle interroge périodiquement. Pour la voir bouger : `uv run python scripts/demo_seed.py` sur la même base.
+
+**Écoute sur 127.0.0.1 par défaut.** Il n'y a pas d'authentification : n'exposez pas la page (`--host 0.0.0.0` affiche un avertissement). Les captures stockées en base peuvent contenir des **données personnelles** (messages, contacts…).
+
+## Limites connues
+
+- Les captures envoyées à l'IA et les miniatures stockées **ne sont pas caviardées** : un contenu personnel visible à l'écran part chez le fournisseur IA et reste en base. Les `Secret` ne sont masqués que dans les variables et les actions, pas sur les images.
+- Une politique (recette d'un but) n'a qu'**un seul écran terminal**, reconnu par son seul identifiant d'écran.
+- Si l'écran terminal est aussi l'écran de départ, succès et échec ne se distinguent pas : le garde-fou de l'appelant doit surveiller ce cas.
+- La première connexion `uiautomator2` **installe des APK auxiliaires** sur le téléphone (Redmi 9A / MIUI : accepter l'installation par USB).
+- **La validation sur téléphone réel reste à faire** : suivre [docs/e2e-checklist.md](docs/e2e-checklist.md). Les 279 tests automatiques utilisent des dumps enregistrés et des doublures.
