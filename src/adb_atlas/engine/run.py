@@ -17,11 +17,12 @@ from adb_atlas.contract import (
     VariableValue,
 )
 from adb_atlas.engine import serve
-from adb_atlas.engine.discover import HISTORY_SIZE, Discovery
+from adb_atlas.engine.discover import ALREADY_SERVED_HINT, HISTORY_SIZE, Discovery
 from adb_atlas.engine.observe import observe
 from adb_atlas.engine.query import Queries
+from adb_atlas.engine.replay import Replays
 from adb_atlas.engine.state import Ledger, ObsContext, Pending, Recipe, Resume, Source
-from adb_atlas.knowledge.store import AtlasStore, PolicyRecord
+from adb_atlas.knowledge.store import AtlasStore
 from adb_atlas.recipe import RecipeStep
 
 if TYPE_CHECKING:
@@ -36,7 +37,7 @@ class RunFinishedError(RuntimeError):
     """next_step/report called on a run that is no longer running."""
 
 
-class Run(Discovery, Queries):
+class Run(Discovery, Queries, Replays):
     def __init__(
         self,
         *,
@@ -69,6 +70,9 @@ class Run(Discovery, Queries):
         self._failed_now: set[int] = set()  # policies failed in this next_step
         # (policy, screen) that failed in this run: never replayed there again
         self._failed_pairs: set[tuple[int, int]] = set()
+        # (goal policy, screen) fully served in this run: never blindly re-served
+        self._served_pairs: set[tuple[int, int]] = set()
+        self._touched: set[int] = set()  # policies created/updated in this run
         self._fail_hint: str | None = None  # report(ok=False) error, for the AI
         self._history: list[str] = []
         self._ledger = Ledger()  # executed steps, confirmed when the run ends
@@ -172,11 +176,18 @@ class Run(Discovery, Queries):
         exempt = pending is not None and pending.step.type in NO_CHANGE_TYPES
         # whatever the step type, but a list that moved is progress
         self._content_moved = ctx.content != self._content
+        # typing changed a field's text (a hint shown as text hides it from state)
+        typed = (
+            pending is not None
+            and pending.step.type == "type_text"
+            and ctx.fields != pending.fields
+        )
         queried, self._queried = self._queried, False
         if (
             ctx.ident == self._ident
             and ctx.state == self._state
             and not self._content_moved
+            and not typed
         ):
             if not queried:  # a query never changes the screen: not a loop
                 self._streak += 1
@@ -189,7 +200,8 @@ class Run(Discovery, Queries):
         fail_hint, self._fail_hint = self._fail_hint, None
         if pending is None:
             return fail_hint
-        if ctx.ident != pending.ident or ctx.state != pending.state or exempt:
+        moved = ctx.ident != pending.ident or ctx.state != pending.state
+        if moved or exempt or typed:
             self._ledger.mark(pending)
             self._transition_from = (pending.screen_id, pending.step)
             if ctx.screen is not None:
@@ -242,35 +254,15 @@ class Run(Discovery, Queries):
             return self._ask(ctx, "loop")
         if ctx.screen is not None:
             policy = self._store.get_policy(self.goal, ctx.screen.id)
+            failed = (
+                policy is not None and (policy.id, ctx.screen_id) in self._failed_pairs
+            )
+            if not failed and self._served_here(policy, ctx):  # a cycle: never redo
+                return self._ask(ctx, serve.join_hints(hint, ALREADY_SERVED_HINT))
             if self._replayable(policy, ctx):
                 assert policy is not None
                 return self._replay(ctx, policy)
         return self._ask(ctx, hint)
-
-    def _replayable(self, policy: PolicyRecord | None, ctx: ObsContext) -> bool:
-        """A policy that failed on this screen in this run goes back to the AI, as
-        does one launching an app this phone does not have (no penalty)."""
-        return (
-            policy is not None
-            and bool(policy.recipe)
-            and (policy.id, ctx.screen_id) not in self._failed_pairs
-            and self._missing_package(policy.recipe) is None
-        )
-
-    def _replay(self, ctx: ObsContext, policy: PolicyRecord) -> Action:
-        assert ctx.screen is not None
-        goal = policy.scope == "goal"
-        self._recipe = Recipe(
-            policy.id,
-            ctx.screen.id,
-            policy.recipe,
-            policy.completes_goal and goal,
-            "atlas",
-            policy.scope,
-            terminal=policy.terminal_screen_id,
-        )
-        self._last_recipe = (policy.id, ctx.screen.id)
-        return self._serve(ctx)
 
     # ---- serving ---------------------------------------------------------------------
 
@@ -303,6 +295,7 @@ class Run(Discovery, Queries):
         action = self._emit_step(ctx, recipe, pos, step, target, source)
         if action.type != "need_variable":
             recipe.pos += 1
+            self._mark_served(recipe)
         return action
 
     def _can_rescroll(self, recipe: Recipe) -> bool:
@@ -361,6 +354,7 @@ class Run(Discovery, Queries):
             ctx.screen.id,
             ctx.ident,
             ctx.state,
+            ctx.fields,
         )
         self._history.append(serve.history_line(ctx.screen.name, step))
         self._history = self._history[-HISTORY_SIZE:]

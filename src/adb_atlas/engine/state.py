@@ -52,6 +52,7 @@ class Pending:
     screen_id: int
     ident: str
     state: str
+    fields: str = ""  # editable-field texts hash when served (run memory only)
 
 
 @dataclass
@@ -64,6 +65,7 @@ class ObsContext:
     screen: ScreenRecord | None
     state: str
     content: str = ""  # scroll_content hash: run memory only, never stored
+    fields: str = ""  # field_texts hash: run memory only, never stored
 
     @property
     def ident(self) -> str:

@@ -302,8 +302,8 @@ class NavigationRun:
         if not screen.is_obstacle:
             return None
         policy = self._store.get_policy(self.goal, screen.id, scope="global")
-        if policy is None or not policy.recipe:
-            return None
+        if policy is None or not policy.recipe or not serve.proven(policy):
+            return None  # unproven (spec §5.4): the graph only
         pos = 0
         if self._obstacle is not None and self._obstacle[:2] == (policy.id, screen.id):
             pos = self._obstacle[2]

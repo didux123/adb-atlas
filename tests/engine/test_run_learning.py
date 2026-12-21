@@ -287,7 +287,7 @@ def test_swipe_loop_is_not_stored_forever(atlas_factory, store):
 
 
 def test_stuck_replayed_policy_is_deactivated(atlas_factory, store):
-    # a stored 2-swipe policy that never gets anywhere: two failed runs deactivate it
+    # a proven 2-swipe policy that never gets anywhere: two failed runs deactivate it
     nav = FakeNavigator(
         lambda req: resp(
             "Liste",
@@ -298,17 +298,25 @@ def test_stuck_replayed_policy_is_deactivated(atlas_factory, store):
         )
     )
     atlas = atlas_factory(nav, max_steps=2)
-    for device in ("d0", "d1"):
+
+    def two_swipes(device):
         run = atlas.start_run(device, "G", {})
         run.next_step(obs("messages_list_3.xml"))
         run.report(Outcome(ok=True))
         run.next_step(obs("messages_list_3.xml"))
         run.report(Outcome(ok=True))
+        return run
+
+    two_swipes("d0").finish("aborted")  # learned and confirmed: success 1
+    screen_id = store.app_graph(MESSAGING)[0][0].id
+    store.confirm_policies([_policies(store, screen_id)[0]["id"]])  # success 2
+    for device in ("d1", "d2"):
+        run = two_swipes(device)
         assert run.next_step(obs("messages_list_3.xml")).reason == "max_steps"
-    assert len(nav.requests) == 1  # run d1 replayed without the AI
-    [policy] = _policies(store, store.app_graph(MESSAGING)[0][0].id)
+    assert len(nav.requests) == 1  # runs d1, d2 replayed without the AI
+    [policy] = _policies(store, screen_id)
     assert policy["failure"] == 2 and policy["active"] is False
-    run = atlas.start_run("d2", "G", {})
+    run = atlas.start_run("d3", "G", {})
     run.next_step(obs("messages_list_3.xml"))
     assert len(nav.requests) == 2  # a later run asks the AI again
 
@@ -408,6 +416,7 @@ def test_penalty_only_hits_current_screen_policy(atlas_factory, store):
     atlas = atlas_factory(nav)
     learn = atlas.start_run("d0", "G", {})
     good = learn.next_step(obs("messages_list_3.xml"))
+    learn.report(Outcome(ok=True))
     learn.finish("aborted")
     nav = FakeNavigator(lambda req: resp(is_loading=True))  # screen B never saved
     atlas = atlas_factory(nav, max_steps=2)

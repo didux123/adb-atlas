@@ -413,12 +413,13 @@ def test_report_failure_drops_edge(store, abc):
 def test_global_obstacle_served_from_policy(store):
     abc = {"A": register(store, "A"), "B": register(store, "B")}
     abc["C"] = register(store, "C", is_obstacle=True)
-    store.save_policy(
+    obstacle = store.save_policy(
         scope="global",
         goal=None,
         screen_id=abc["C"],
         recipe=[tap_on("C", "button2")],
     )
+    store.confirm_policies([obstacle.id])  # proven (spec §5.4)
     store.record_transition(abc["B"], abc["A"], "g", BACK)
     atlas, nav = nav_atlas(store)
     nr = atlas.navigate("d", abc["A"])

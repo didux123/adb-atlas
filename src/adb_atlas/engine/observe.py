@@ -10,6 +10,7 @@ from adb_atlas.engine.state import ObsContext
 from adb_atlas.knowledge.store import AtlasStore
 from adb_atlas.screen.parse import (
     InvalidDump,
+    field_texts,
     is_loading,
     local_state,
     parse_dump,
@@ -43,4 +44,5 @@ def observe(
         screen=screen,
         state=local_state(root),
         content=scroll_content(root),
+        fields=field_texts(root),
     )

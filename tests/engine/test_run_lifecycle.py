@@ -78,6 +78,8 @@ def test_two_execution_failures_force_ai(atlas_factory, store):
     a = learn.next_step(obs("messages_list_3.xml"))
     learn.report(Outcome(ok=True))
     learn.finish("aborted")
+    # proven twice, so it survives its first failure (success > recent failures)
+    store.confirm_policies([policy(store, a.screen_id)["id"]])
     for _ in range(2):
         run = atlas.start_run("d", "G", {})
         b = run.next_step(obs("messages_list_3.xml"))
@@ -317,6 +319,7 @@ def test_push_file_without_file_var_names_problem(atlas_factory, store):
     atlas = atlas_factory(nav)
     learn = atlas.start_run("d", "P {photo}", {"photo": File(path="/tmp/a.jpg")})
     a = learn.next_step(obs("messages_list_3.xml"))
+    learn.report(Outcome(ok=True))
     learn.finish("aborted")
     p = policy(store, a.screen_id)
     recipe = [dict(p["recipe"][0], file_var=None)]
@@ -349,6 +352,7 @@ def test_replayed_push_file_penalised_only_for_wrong_type(atlas_factory, store):
     atlas = atlas_factory(nav)
     learn = atlas.start_run("d", "P {photo}", {"photo": File(path="/tmp/a.jpg")})
     a = learn.next_step(obs("messages_list_3.xml"))
+    learn.report(Outcome(ok=True))
     learn.finish("aborted")
     missing = atlas.start_run("d", "P {photo}", {})
     assert missing.next_step(obs("messages_list_3.xml")).type == "failed"
@@ -523,6 +527,7 @@ def test_global_obstacle_still_replays_while_verifying(atlas_factory, store):
     _learn_terminal(atlas)
     learn_popup = atlas.start_run("d", "Autre", {})
     learn_popup.next_step(obs("popup_rate_app.xml"))  # global policy learned
+    learn_popup.report(Outcome(ok=True))
     learn_popup.finish("aborted")
     run = _replay_until_sent(atlas)
     popup = run.next_step(obs("popup_rate_app.xml"))
@@ -570,6 +575,7 @@ def test_report_failure_on_replayed_step_goes_to_ai(atlas_factory):
     atlas = atlas_factory(nav)
     learn = atlas.start_run("d", "G", {})
     learn.next_step(obs("messages_list_3.xml"))
+    learn.report(Outcome(ok=True))
     learn.finish("aborted")
     run = atlas.start_run("d", "G", {})
     assert run.next_step(obs("messages_list_3.xml")).source == "atlas"
@@ -587,6 +593,7 @@ def test_failed_obstacle_while_expecting_tells_ai(atlas_factory):
     _learn_terminal(atlas)
     learn_popup = atlas.start_run("d", "Autre", {})
     learn_popup.next_step(obs("popup_rate_app.xml"))
+    learn_popup.report(Outcome(ok=True))
     learn_popup.finish("aborted")
     run = _replay_until_sent(atlas)
     assert run.next_step(obs("popup_rate_app.xml")).source == "atlas"

@@ -41,7 +41,8 @@ def test_unknown_screen_asks_ai_then_replays_without_ai(atlas_factory):
     a = r1.next_step(obs("messages_list_3.xml"))
     assert a.type == "tap" and a.source == "ai"
     assert a.target.selector.resource_id.endswith("start_chat_fab")
-    r1.finish("aborted")
+    r1.report(Outcome(ok=True))
+    r1.finish("aborted")  # executed and confirmed: replayable (spec §5.4)
     r2 = atlas.start_run("d2", GOAL, {"contact": "Marie", "message": "Yo"})
     b = r2.next_step(obs("messages_list_30.xml"))  # different list length, same screen
     assert b.source == "atlas" and len(nav.requests) == 1
@@ -83,6 +84,7 @@ def test_popup_mid_recipe_is_global_obstacle(atlas_factory, store):
     detail = store.screen_detail(popup.screen_id)
     assert detail["policies"][0]["scope"] == "global"
     assert detail["policies"][0]["goal"] is None
+    run.report(Outcome(ok=True))
     run.finish("aborted")
 
     other = atlas.start_run("d2", "Poster {photo}", {"photo": File(path="/tmp/a.jpg")})
@@ -242,6 +244,7 @@ def _row_policy_runs(atlas_factory, second_answer):
     r1 = atlas.start_run("d", "Ouvrir {contact}", {"contact": "Paul"})
     a = r1.next_step(obs("messages_list_3.xml"))
     assert a.target.selector.text == "{contact}"
+    r1.report(Outcome(ok=True))
     r1.finish("aborted")
     r2 = atlas.start_run("d", "Ouvrir {contact}", {"contact": "Julien"})
     return nav, a, r2
@@ -323,6 +326,7 @@ def test_screen_change_mid_recipe_drops_it(atlas_factory, store):
     atlas = atlas_factory(nav)
     learn = atlas.start_run("d", "G {message}", {"message": "ab"})
     learn.next_step(obs("messages_list_3.xml"))  # list policy learned
+    learn.report(Outcome(ok=True))
     learn.finish("aborted")
     run = atlas.start_run("d", "G {message}", {"message": "ab"})
     typed = run.next_step(obs("conversation_empty.xml"))

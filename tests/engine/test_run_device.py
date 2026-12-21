@@ -367,6 +367,7 @@ def test_query_during_repair_resumes_the_repair(atlas_factory, store):
     atlas = atlas_factory(nav)
     r1 = atlas.start_run("d", "Ouvrir {contact}", {"contact": "Paul"})
     r1.next_step(obs(LIST))
+    r1.report(Outcome(ok=True))
     r1.finish("aborted")
     run = atlas.start_run("d", "Ouvrir {contact}", {"contact": "Zoé"})
     q = run.next_step(obs(LIST))  # selector {contact}=Zoé not found → repair

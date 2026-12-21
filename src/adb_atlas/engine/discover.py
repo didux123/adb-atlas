@@ -23,6 +23,9 @@ HISTORY_SIZE = 10
 EXTEND_HINT = "recipe finished, screen unchanged — what next?"
 QUERY_LIMIT_HINT = "query limit reached / already answered — see history, act now"
 GOAL_CHECK_HINT = "the steps meant to reach the goal were executed — is it reached?"
+ALREADY_SERVED_HINT = (
+    "this screen's recipe was already executed in this run (see history)"
+)
 
 
 class Discovery:
@@ -44,6 +47,7 @@ class Discovery:
     _expected_terminal: int | None
     _expected_policy: int | None
     _failed_pairs: set[tuple[int, int]]
+    _touched: set[int]
 
     if TYPE_CHECKING:  # provided by the Queries mixin
 
@@ -81,6 +85,7 @@ class Discovery:
         apps = self._apps_for_ai()
         answer = self._take_query_result()  # used once
         failure = ""
+        base = hint  # a refused query adds to it, never replaces it
         for _ in range(2):
             try:
                 resp = self._nav.decide(self._request(ctx, hint, apps, answer))
@@ -105,7 +110,7 @@ class Discovery:
             if query is not None:  # information, never learned: only the query
                 if not self._query_refused(query.query):
                     return self._serve_query(ctx, resp, query, resume)
-                hint = QUERY_LIMIT_HINT  # repeat or too many: an invalid answer
+                hint = serve.join_hints(base, QUERY_LIMIT_HINT)  # an invalid answer
                 failure = "query limit reached"
                 continue
             missing = self._missing_package(resp.actions)
@@ -174,6 +179,7 @@ class Discovery:
             scope=scope,
         )
         self._failed_pairs.discard((policy.id, screen_id))
+        self._touched.add(policy.id)
         if scope == "goal" and self._expecting:  # the AI says: not reached yet
             if self._expected_policy is not None:  # un-learn a wrong completes_goal
                 self._store.unmark_completes_goal(self._expected_policy)
@@ -205,6 +211,7 @@ class Discovery:
             return self._serve(ctx, fresh)
         recipe.steps = serve.merge_selectors(recipe.steps, steps, offset)
         self._failed_pairs.discard((recipe.policy_id, screen.id))  # AI re-decided
+        self._touched.add(recipe.policy_id)
         self._store.update_policy_recipe(
             recipe.policy_id, serve.collapse_swipes(recipe.steps)
         )
@@ -224,6 +231,7 @@ class Discovery:
         offset = len(recipe.steps)
         recipe.steps = [*recipe.steps, *steps]
         recipe.pos, recipe.source = offset, "ai"
+        self._touched.add(recipe.policy_id)
         self._store.update_policy_recipe(
             recipe.policy_id, serve.collapse_swipes(recipe.steps)
         )

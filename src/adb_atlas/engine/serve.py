@@ -21,6 +21,7 @@ from adb_atlas.contract import (
     VariableValue,
 )
 from adb_atlas.engine.state import ObsContext, Source
+from adb_atlas.knowledge.store import PolicyRecord
 from adb_atlas.recipe import RecipeStep
 from adb_atlas.screen.fingerprint import Fingerprint, compute_fingerprint
 from adb_atlas.screen.parse import UiNode, compact_elements
@@ -114,6 +115,33 @@ def secret_redactor(
 def elements(root: UiNode, variables: Mapping[str, VariableValue]) -> list[str]:
     """Compact element lines for the AI and the atlas, secrets redacted."""
     return compact_elements(root, secret_redactor(variables))
+
+
+def recipe_variables(steps: list[RecipeStep]) -> set[str]:
+    """Variables a recipe needs: typed text, templated selectors, pushed file."""
+    names: set[str] = set()
+    for step in steps:
+        values = [step.text_template]
+        for sel in step.selectors:
+            values += [sel.text, sel.content_desc]
+        for value in values:
+            if value:
+                names.update(_PLACEHOLDER.findall(value))
+        if step.file_var:
+            names.add(step.file_var)
+    return names
+
+
+# ---- replay ----------------------------------------------------------------------
+
+
+def proven(policy: PolicyRecord) -> bool:
+    """Spec §5.4: more successes than recent (consecutive) failures."""
+    return policy.success > policy.consecutive_failures
+
+
+def join_hints(first: str | None, second: str) -> str:
+    return f"{first}; {second}" if first else second
 
 
 # ---- targets ---------------------------------------------------------------------
@@ -266,15 +294,27 @@ def collapse_swipes(steps: list[RecipeStep]) -> list[RecipeStep]:
     """Consecutive swipes in one direction become one step (re-served until the
     next step's target shows up), so a recipe does not encode a list's length."""
     out: list[RecipeStep] = []
+    run: list[RecipeStep] = []  # swipes in one direction, not emitted yet
+
+    def flush(following: RecipeStep | None) -> None:
+        # a run followed by a selector-less step (rel_point only, no target to
+        # wait for) cannot be re-served "until visible": kept as given
+        blind = following is not None and not following.selectors
+        out.extend(run if blind else run[:1])
+        run.clear()
+
     for step in steps:
-        prev = out[-1] if out else None
-        if (
-            prev is not None
-            and step.type == prev.type == "swipe"
-            and step.direction == prev.direction
-        ):
+        if step.type == "swipe" and (not run or step.direction == run[0].direction):
+            run.append(step)
             continue
-        out.append(step)
+        if run:
+            flush(step)
+        if step.type == "swipe":
+            run.append(step)
+        else:
+            out.append(step)
+    if run:
+        flush(None)
     return out
 
 
