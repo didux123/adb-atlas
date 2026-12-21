@@ -30,6 +30,7 @@ from sqlalchemy.pool import StaticPool
 
 from adb_atlas.contract import DeviceInfo
 from adb_atlas.knowledge.models import (
+    AiCall,
     App,
     Base,
     Device,
@@ -647,6 +648,38 @@ class AtlasStore:
                 self._notify(session, "run", {"id": run_id})
             return len(ids)
 
+    def add_ai_call(self, run_id: str, **fields: Any) -> int:
+        """Store one navigator call (fields already redacted by the caller)."""
+        with self._sessions.begin() as session:
+            row = AiCall(run_id=run_id, **fields)
+            session.add(row)
+            session.flush()
+            self._touch_run(session, run_id)
+            self._notify(session, "ai_call", {"id": row.id, "run_id": run_id})
+            return row.id
+
+    def ai_calls(self, run_id: str) -> list[dict[str, Any]]:
+        with self._sessions() as session:
+            return [
+                {
+                    "id": c.id,
+                    "run_id": c.run_id,
+                    "step_idx": c.step_idx,
+                    "created_at": _iso(c.created_at),
+                    "model": c.model,
+                    "hint": c.hint,
+                    "request": c.request,
+                    "attempts": c.attempts,
+                    "response": c.response,
+                    "outcome": c.outcome,
+                    "error": c.error,
+                    "total_latency_ms": c.total_latency_ms,
+                }
+                for c in session.scalars(
+                    select(AiCall).where(AiCall.run_id == run_id).order_by(AiCall.id)
+                )
+            ]
+
     # ---- devices ---------------------------------------------------------------------
 
     def upsert_device(self, device_id: str, info: DeviceInfo) -> None:
@@ -847,6 +880,12 @@ class AtlasStore:
             )
 
     def recent_runs(self, limit: int = 50) -> list[dict[str, Any]]:
+        calls = (
+            select(func.count())
+            .where(AiCall.run_id == Run.id)
+            .correlate(Run)
+            .scalar_subquery()
+        )
         with self._sessions() as session:
             return [
                 {
@@ -858,9 +897,10 @@ class AtlasStore:
                     "started_at": _iso(r.started_at),
                     "updated_at": _iso(r.updated_at),
                     "finished_at": _iso(r.finished_at),
+                    "ai_calls": n,
                 }
-                for r in session.scalars(
-                    select(Run).order_by(Run.started_at.desc()).limit(limit)
+                for r, n in session.execute(
+                    select(Run, calls).order_by(Run.started_at.desc()).limit(limit)
                 )
             ]
 
@@ -895,10 +935,11 @@ class AtlasStore:
                 session.scalar(select(func.max(Run.updated_at))),
                 session.scalar(select(func.max(RunStep.created_at))),
                 session.scalar(select(func.max(Device.updated_at))),
+                session.scalar(select(func.max(AiCall.created_at))),
             ]
             counts = [
                 session.scalar(select(func.count()).select_from(model))
-                for model in (Screen, Policy, Transition, RunStep, Device)
+                for model in (Screen, Policy, Transition, RunStep, Device, AiCall)
             ]
             parts = [_iso(s) or "" for s in stamps] + [str(c) for c in counts]
             return "|".join(parts)

@@ -1,10 +1,11 @@
 {% if runs %}
 <table>
-<tr><th>Début</th><th>Appareil</th><th>But</th><th>Statut</th></tr>
+<tr><th>Début</th><th>Appareil</th><th>But</th><th>Statut</th><th>IA</th></tr>
 {% for r in runs %}
 <tr><td>{{ r.started_at }}</td><td>{{ r.device_id }}</td>
 <td><a href="/runs/{{ r.id }}">{{ r.goal }}</a></td>
-<td><span class="badge st-{{ r.status }}">{{ r.status }}</span></td></tr>
+<td><span class="badge st-{{ r.status }}">{{ r.status }}</span></td>
+<td><a href="/runs/{{ r.id }}#ai">{{ r.ai_calls }} appel(s)</a></td></tr>
 {% endfor %}
 </table>
 {% else %}<p class="muted">Aucun run.</p>{% endif %}

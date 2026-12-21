@@ -1,0 +1,30 @@
+{# one AI call (all text untrusted: autoescaped; secrets redacted before storage) #}
+<tr class="ai-call" id="ai-{{ s.id }}"><td class="muted">IA</td>
+<td colspan="4">
+<div><span class="badge src-ai">Appel IA</span>
+<span class="badge ai-{{ s.outcome }}">{{ s.outcome }}</span>
+<code>{{ s.model or "?" }}</code>
+<span class="muted">{{ s.total_latency_ms }} ms · {{ s.attempts | length }} tentative(s) · {{ s.created_at }}</span></div>
+{% if s.hint %}<div>Indice : <code>{{ s.hint }}</code></div>{% endif %}
+{% if s.error %}<div><span class="badge st-failed">{{ s.error }}</span></div>{% endif %}
+{% if s.response %}<div>Réponse : <b>{{ s.response.screen_name }}</b>
+{% for a in s.response.actions %}<code>{{ a.type }}{% if a.element_index is not none %} #{{ a.element_index }}{% endif %}</code> {% endfor %}
+{% if s.response.goal_reached %}<span class="badge st-done">but atteint</span>{% endif %}
+{% if s.response.impossible_reason %}<span class="badge st-failed">{{ s.response.impossible_reason }}</span>{% endif %}</div>{% endif %}
+<details data-id="ai-{{ s.id }}-req"><summary>Requête</summary>
+{% set q = s.request %}
+<div>But : <code>{{ q.goal }}</code></div>
+<div>Variables : {% for v in q.variables or [] %}<code>{{ v.name }} ({{ v.kind }}){% if v.value %} = {{ v.value }}{% endif %}</code> {% else %}<span class="muted">aucune</span>{% endfor %}</div>
+<div>Écran précédent : <code>{{ q.previous_screen or "-" }}</code> · capture : {{ "oui" if q.has_screenshot else "non" }} · apps : {{ q.installed_apps_count if q.installed_apps_count is not none else "?" }}</div>
+{% if q.history %}<div>Historique :<pre>{{ q.history | join("\n") }}</pre></div>{% endif %}
+{% if q.query_result %}<div>Résultat de requête :<pre>{{ q.query_result | indent }}</pre></div>{% endif %}
+<details data-id="ai-{{ s.id }}-el"><summary>Éléments ({{ (q.elements or []) | length }})</summary><pre>{{ (q.elements or []) | join("\n") }}</pre></details>
+</details>
+{% for a in s.attempts %}
+<details data-id="ai-{{ s.id }}-a{{ loop.index }}"><summary>Tentative {{ loop.index }} · {{ a.latency_ms }} ms{% if a.error %} · erreur{% endif %}</summary>
+{% if a.error %}<div><span class="badge st-failed">{{ a.error }}</span></div>{% endif %}
+{% if a.raw_response is not none %}<pre>{{ a.raw_response }}</pre>{% endif %}
+</details>
+{% endfor %}
+{% if s.response %}<details data-id="ai-{{ s.id }}-resp"><summary>Recette finale (JSON)</summary><pre>{{ s.response | indent }}</pre></details>{% endif %}
+</td></tr>

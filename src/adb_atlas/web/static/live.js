@@ -2,12 +2,14 @@
 (function () {
   var dot = document.getElementById("live");
   var timer = null;
-  function openIds() {
+  function ids(selector) {
     return Array.prototype.map.call(
-      document.querySelectorAll("details[data-id]:not([open])"), function (d) { return d.dataset.id; });
+      document.querySelectorAll(selector), function (d) { return d.dataset.id; });
   }
   function refresh() {
-    var closed = openIds();
+    // keep what the user folded or unfolded (AI call details start folded)
+    var closed = ids("details[data-id]:not([open])");
+    var opened = ids("details[data-id][open]");
     fetch(location.href, { headers: { "X-Requested-With": "live" } })
       .then(function (r) { return r.ok ? r.text() : null; })
       .then(function (html) {
@@ -18,6 +20,10 @@
         closed.forEach(function (id) {
           var d = fresh.querySelector('details[data-id="' + id + '"]');
           if (d) d.removeAttribute("open");
+        });
+        opened.forEach(function (id) {
+          var d = fresh.querySelector('details[data-id="' + id + '"]');
+          if (d) d.setAttribute("open", "");
         });
         document.getElementById("content").replaceWith(fresh);
       });

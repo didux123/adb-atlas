@@ -115,7 +115,10 @@ def run(
     ] = None,
     verbose: Annotated[
         bool,
-        typer.Option("--verbose", help="Include error messages (secrets masked)"),
+        typer.Option(
+            "--verbose",
+            help="Include error messages and one line per AI call (secrets masked)",
+        ),
     ] = False,
     app_package: Annotated[
         str | None, typer.Option("--app", help="Package to launch first")
@@ -158,7 +161,10 @@ def _drive(
                 first = False
                 obs = _with_device_info(obs, driver)
             action = run_.next_step(obs)
-            typer.echo(_describe(action))
+            if verbose:  # one line per AI call (already masked; masked again)
+                for line in getattr(run_, "pop_ai_calls", list)():
+                    typer.echo(_redact(line, variables))
+            typer.echo(_redact(_describe(action), variables))
             if action.type == "done":
                 run_.finish("done")
                 break

@@ -191,3 +191,26 @@ class Device(Base):
     updated_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), default=utcnow, onupdate=utcnow
     )
+
+
+class AiCall(Base):
+    """One navigator `decide` of a run (spec task 14): every text field is redacted
+    with the run's Secret redactor before storage; never any screenshot bytes."""
+
+    __tablename__ = "ai_calls"
+
+    id: Mapped[int] = mapped_column(BigPk, primary_key=True, autoincrement=True)
+    run_id: Mapped[str] = mapped_column(
+        ForeignKey("runs.id", ondelete="CASCADE"), index=True
+    )
+    step_idx: Mapped[int | None] = mapped_column(Integer)  # run step it led to
+    created_at: Mapped[datetime] = _ts()
+    model: Mapped[str | None] = mapped_column(String(255))
+    hint: Mapped[str | None] = mapped_column(Text)
+    request: Mapped[dict[str, Any]] = mapped_column(Json, default=dict)
+    # [{"raw_response", "error", "latency_ms"}]
+    attempts: Mapped[list[Any]] = mapped_column(Json, default=list)
+    response: Mapped[dict[str, Any] | None] = mapped_column(Json)
+    outcome: Mapped[str] = mapped_column(String(16))  # ok | invalid | error
+    error: Mapped[str | None] = mapped_column(Text)
+    total_latency_ms: Mapped[int | None] = mapped_column(Integer)

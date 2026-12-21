@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 from collections.abc import Mapping
 from typing import TYPE_CHECKING, Any, Literal
 
@@ -31,6 +32,23 @@ if TYPE_CHECKING:
 # action types after which an unchanged screen is expected (not a failure); a swipe
 # may hit the end of a list; a query only asks the phone something
 NO_CHANGE_TYPES = frozenset({"wait", "push_file", "need_variable", "swipe", "query"})
+# the same action failing to execute this many times in a row ends the run
+MAX_SAME_EXEC_FAILURES = 3
+STUCK_PREFIX = "execution keeps failing: "
+
+
+def action_key(action: Action) -> str:
+    """Identity of an action for repeated-failure detection: type + selector + bounds."""
+    target = action.target
+    selector = target.selector if target is not None else None
+    bounds = target.bounds if target is not None else None
+    return json.dumps(
+        [
+            action.type,
+            selector.model_dump_json() if selector is not None else None,
+            list(bounds) if bounds is not None else None,
+        ]
+    )
 
 
 class RunFinishedError(RuntimeError):
@@ -95,6 +113,11 @@ class Run(Discovery, Queries, Replays):
         self._resume: Resume | None = None
         self._visit_queries: list[QueryKind] = []
         self._query_line: str | None = None
+        self._ai_lines: list[str] = []  # AI call summaries not yet popped (CLI)
+        self._last_action: Action | None = None  # last emitted action
+        # (action key, consecutive failed reports of that same action)
+        self._exec_failures: tuple[str, int] | None = None
+        self._stuck: str | None = None  # "execution keeps failing" reason
 
     # ---- public API ------------------------------------------------------------------
 
@@ -105,6 +128,9 @@ class Run(Discovery, Queries, Replays):
         self._settle_query()
         self._failed_now = set()
         ctx = observe(obs, self._store, self._config)
+        if self._stuck is not None:  # no extra penalty: report() already counted
+            current = ctx if isinstance(ctx, ObsContext) else None
+            return self._terminal("failed", "atlas", self._stuck, current)
         if self._steps >= self._config.max_steps:
             current = ctx if isinstance(ctx, ObsContext) else None
             return self._terminal(
@@ -118,10 +144,16 @@ class Run(Discovery, Queries, Replays):
         self._content = ctx.content
         return action
 
+    def pop_ai_calls(self) -> list[str]:
+        """One-line summaries (secrets masked) of the AI calls since the last pop."""
+        lines, self._ai_lines = self._ai_lines, []
+        return lines
+
     def report(self, outcome: Outcome) -> None:
         self._check_open()
         if self._last_row is None or self._answer_query(outcome):
             return
+        self._count_exec_failure(outcome)
         pending = self._pending
         if pending is not None and pending.row_id != self._last_row:
             pending = None
@@ -163,6 +195,21 @@ class Run(Discovery, Queries, Replays):
         self._store.update_run_variables(self.id, serve.mask_variables(self._variables))
         self._recipe = None
         self._provided_on = self._ident
+
+    def _count_exec_failure(self, outcome: Outcome) -> None:
+        """The same action failing MAX_SAME_EXEC_FAILURES times in a row: the next
+        next_step ends the run (e.g. MIUI refusing input injection every time)."""
+        if outcome.ok or self._last_action is None:
+            self._exec_failures = None
+            return
+        key = action_key(self._last_action)
+        prev = self._exec_failures
+        count = prev[1] + 1 if prev is not None and prev[0] == key else 1
+        self._exec_failures = (key, count)
+        if count >= MAX_SAME_EXEC_FAILURES:
+            error = outcome.error or "unknown error"
+            redact = serve.secret_redactor(self._variables)
+            self._stuck = STUCK_PREFIX + (redact(error) if redact else error)[:120]
 
     # ---- learning --------------------------------------------------------------------
 
@@ -370,6 +417,7 @@ class Run(Discovery, Queries, Replays):
         step: RecipeStep | None = None,
     ) -> Action:
         """Record the action as a run step (masked) and count it."""
+        self._last_action = action
         self._last_row = self._store.add_run_step(
             self.id,
             screen_id=ctx.screen_id if ctx else None,

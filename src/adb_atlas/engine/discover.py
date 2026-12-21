@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import time
+from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any
 
 from adb_atlas.ai.schema import (
@@ -11,7 +13,7 @@ from adb_atlas.ai.schema import (
     NavigatorResponse,
 )
 from adb_atlas.contract import Action, VariableValue
-from adb_atlas.engine import serve
+from adb_atlas.engine import ai_log, serve
 from adb_atlas.engine.state import Ledger, ObsContext, Recipe, Resume
 from adb_atlas.knowledge.store import AtlasStore, ScreenRecord
 from adb_atlas.recipe import RecipeStep
@@ -26,6 +28,17 @@ GOAL_CHECK_HINT = "the steps meant to reach the goal were executed — is it rea
 ALREADY_SERVED_HINT = (
     "this screen's recipe was already executed in this run (see history)"
 )
+
+
+@dataclass
+class _Retry:
+    """The AI's answer was unusable: ask once more with this hint."""
+
+    hint: str
+    failure: str
+
+
+Consulted = Action | tuple[NavigatorResponse, list[RecipeStep], serve.Fresh]
 
 
 class Discovery:
@@ -48,6 +61,9 @@ class Discovery:
     _expected_policy: int | None
     _failed_pairs: set[tuple[int, int]]
     _touched: set[int]
+    _steps: int
+    id: str
+    _ai_lines: list[str]
 
     if TYPE_CHECKING:  # provided by the Queries mixin
 
@@ -77,54 +93,89 @@ class Discovery:
         self._record_transition(ctx.screen.id)
         return ctx.screen
 
-    def _consult(
-        self, ctx: ObsContext, hint: str | None, resume: Resume
-    ) -> Action | tuple[NavigatorResponse, list[RecipeStep], serve.Fresh]:
+    def _consult(self, ctx: ObsContext, hint: str | None, resume: Resume) -> Consulted:
         """Ask the AI; terminal answers and queries come back as an Action, recipes
-        as steps. `resume`: how to ask again after a query."""
+        as steps. `resume`: how to ask again after a query. Every decide is logged."""
         apps = self._apps_for_ai()
         answer = self._take_query_result()  # used once
         failure = ""
         base = hint  # a refused query adds to it, never replaces it
         for _ in range(2):
+            req = self._request(ctx, hint, apps, answer)
+            step_idx, started = self._steps, time.monotonic()
             try:
-                resp = self._nav.decide(self._request(ctx, hint, apps, answer))
+                resp = self._nav.decide(req)
             except NavigatorError as exc:
+                self._log_ai_call(req, None, "error", str(exc), step_idx, started)
                 return self._terminal("failed", "atlas", str(exc), ctx)
-            if resp.is_loading:  # keep the edge that led here for the real screen
-                self._held_transition = self._transition_from
-                return self._emit(
-                    Action(type="wait", source="ai", reason="loading"), ctx
+            verdict = self._judge(ctx, resp, base, resume)
+            if isinstance(verdict, _Retry):
+                self._log_ai_call(
+                    req, resp, "invalid", verdict.failure, step_idx, started
                 )
-            if resp.impossible_reason:
-                return self._terminal(
-                    "failed", "ai", resp.impossible_reason, ctx, penalise=True
-                )
-            if resp.goal_reached and not resp.actions:  # _close marks the last policy
-                last = self._ledger.last_goal_policy()
-                if last is not None:  # this screen proves the goal reached
-                    screen = self._known_screen(ctx, resp)
-                    self._store.set_terminal_screen(last, screen.id)
-                return self._terminal("done", "ai", "goal reached", ctx)
-            query = next((a for a in resp.actions if a.type == "query"), None)
-            if query is not None:  # information, never learned: only the query
-                if not self._query_refused(query.query):
-                    return self._serve_query(ctx, resp, query, resume)
-                hint = serve.join_hints(base, QUERY_LIMIT_HINT)  # an invalid answer
-                failure = "query limit reached"
+                hint, failure = verdict.hint, verdict.failure
                 continue
-            missing = self._missing_package(resp.actions)
-            if missing is not None:
-                hint = f"package not installed: {missing}"
-                failure = hint
-                continue
-            converted = serve.convert_response(resp, ctx, self._variables)
-            if isinstance(converted, str):
-                hint = converted
-                failure = f"invalid AI response: {hint}"
-                continue
-            return resp, *converted
+            self._log_ai_call(req, resp, "ok", None, step_idx, started)
+            return verdict
         return self._terminal("failed", "atlas", failure, ctx)
+
+    def _judge(
+        self, ctx: ObsContext, resp: NavigatorResponse, base: str | None, resume: Resume
+    ) -> Consulted | _Retry:
+        """Act on one AI answer, or say why it must be asked again."""
+        if resp.is_loading:  # keep the edge that led here for the real screen
+            self._held_transition = self._transition_from
+            return self._emit(Action(type="wait", source="ai", reason="loading"), ctx)
+        if resp.impossible_reason:
+            return self._terminal(
+                "failed", "ai", resp.impossible_reason, ctx, penalise=True
+            )
+        if resp.goal_reached and not resp.actions:  # _close marks the last policy
+            last = self._ledger.last_goal_policy()
+            if last is not None:  # this screen proves the goal reached
+                screen = self._known_screen(ctx, resp)
+                self._store.set_terminal_screen(last, screen.id)
+            return self._terminal("done", "ai", "goal reached", ctx)
+        query = next((a for a in resp.actions if a.type == "query"), None)
+        if query is not None:  # information, never learned: only the query
+            if not self._query_refused(query.query):
+                return self._serve_query(ctx, resp, query, resume)
+            # an invalid answer
+            return _Retry(
+                serve.join_hints(base, QUERY_LIMIT_HINT), "query limit reached"
+            )
+        missing = self._missing_package(resp.actions)
+        if missing is not None:
+            hint = f"package not installed: {missing}"
+            return _Retry(hint, hint)
+        converted = serve.convert_response(resp, ctx, self._variables)
+        if isinstance(converted, str):
+            return _Retry(converted, f"invalid AI response: {converted}")
+        return resp, *converted
+
+    def _log_ai_call(
+        self,
+        req: NavigatorRequest,
+        resp: NavigatorResponse | None,
+        outcome: ai_log.Outcome,
+        error: str | None,
+        step_idx: int,
+        started: float,
+    ) -> None:
+        """One ai_calls row (redacted with the run's secrets) + a CLI summary line."""
+        row = ai_log.ai_call_row(
+            req=req,
+            trace=getattr(self._nav, "last_call", None),
+            resp=resp,
+            outcome=outcome,
+            error=error,
+            step_idx=step_idx,
+            model=getattr(self._nav, "model", None),
+            latency_ms=int((time.monotonic() - started) * 1000),
+            redact=serve.secret_redactor(self._variables),
+        )
+        self._store.add_ai_call(self.id, **row)
+        self._ai_lines.append(ai_log.summary_line(row))
 
     def _verify_goal(self, ctx: ObsContext, hint: str | None, looping: bool) -> Action:
         """A goal-completing recipe ended: Atlas, not the caller, decides done.

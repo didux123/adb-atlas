@@ -101,9 +101,28 @@ class NavigatorResponse(BaseModel):
     impossible_reason: str | None = None
 
 
+class AiAttempt(BaseModel):
+    """One LLM call of a decision: raw text or error (never redacted here)."""
+
+    raw_response: str | None = None
+    error: str | None = None
+    latency_ms: int = 0
+
+
+class AiCallTrace(BaseModel):
+    """What one `decide` did, for the AI log (optional `last_call` of a navigator)."""
+
+    model: str | None = None
+    attempts: list[AiAttempt] = []
+    response: NavigatorResponse | None = None
+
+
 class NavigatorError(RuntimeError):
     """The navigator could not produce a valid response."""
 
 
 class Navigator(Protocol):
+    """`decide` only; a navigator MAY also expose `last_call: AiCallTrace | None`,
+    the trace of its latest decide (read with getattr by the engine)."""
+
     def decide(self, req: NavigatorRequest) -> NavigatorResponse: ...

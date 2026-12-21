@@ -1,12 +1,19 @@
 """Navigator backed by LiteLLM (Mistral, Gemini, OpenAI, Anthropic, Ollama, ...)."""
 
 import re
+import time
 
 import litellm
 from pydantic import ValidationError
 
 from adb_atlas.ai.prompt import build_messages
-from adb_atlas.ai.schema import NavigatorError, NavigatorRequest, NavigatorResponse
+from adb_atlas.ai.schema import (
+    AiAttempt,
+    AiCallTrace,
+    NavigatorError,
+    NavigatorRequest,
+    NavigatorResponse,
+)
 from adb_atlas.contract import VariableValue
 from adb_atlas.templates import literal_leaks
 
@@ -18,6 +25,10 @@ _FENCE = re.compile(
 def _strip_fences(content: str) -> str:
     m = _FENCE.match(content)
     return m.group(1) if m else content.strip()
+
+
+def _ms(started: float) -> int:
+    return int((time.monotonic() - started) * 1000)
 
 
 class LiteLLMNavigator:
@@ -34,30 +45,26 @@ class LiteLLMNavigator:
         self.max_retries = max_retries
         self.temperature = temperature
         self.json_mode = json_mode
+        self.last_call: AiCallTrace | None = None  # trace of the latest decide
+        # LiteLLM prints "Provider List" / "Give Feedback" banners to stdout
+        litellm.suppress_debug_info = True
 
     def decide(self, req: NavigatorRequest) -> NavigatorResponse:
+        trace = AiCallTrace(model=self.model)
+        self.last_call = trace
         messages = build_messages(req, self.vision)
         text_vars: dict[str, VariableValue] = {
             v.name: v.value for v in req.variables if v.kind == "text" and v.value
         }
         error = ""
-        plain = not self.json_mode  # True once response_format/temperature are dropped
         for _ in range(self.max_retries + 1):
-            try:
-                try:
-                    resp = self._call(messages, plain)
-                except (litellm.UnsupportedParamsError, litellm.BadRequestError):
-                    if plain:
-                        raise
-                    plain = True  # free retry, not counted in max_retries
-                    resp = self._call(messages, plain)
-                content = resp.choices[0].message.content or ""
-            except Exception as exc:
-                raise NavigatorError(f"LLM call failed: {exc}") from exc
+            content = self._complete(messages, trace)
             checked = self._check(content, text_vars)
             if isinstance(checked, NavigatorResponse):
+                trace.response = checked
                 return checked
             error = checked
+            trace.attempts[-1].error = checked
             messages = [
                 *messages,
                 {"role": "assistant", "content": content or "(empty)"},
@@ -69,6 +76,33 @@ class LiteLLMNavigator:
         raise NavigatorError(
             f"No valid response after {self.max_retries + 1} attempts: {error}"
         )
+
+    def _complete(self, messages: list[dict], trace: AiCallTrace) -> str:
+        """One answer's text. A provider rejecting the JSON-mode params gets a free
+        param-less retry, remembered for this navigator (json_mode turned off)."""
+        plain = not self.json_mode
+        while True:
+            attempt = AiAttempt()
+            trace.attempts.append(attempt)
+            started = time.monotonic()
+            try:
+                resp = self._call(messages, plain)
+                content = resp.choices[0].message.content or ""
+            except Exception as exc:
+                attempt.error = f"{type(exc).__name__}: {exc}"
+                attempt.latency_ms = _ms(started)
+                rejected = isinstance(
+                    exc, litellm.UnsupportedParamsError | litellm.BadRequestError
+                )
+                if rejected and not plain:
+                    plain = True  # free retry, not counted in max_retries
+                    continue
+                raise NavigatorError(f"LLM call failed: {exc}") from exc
+            attempt.latency_ms = _ms(started)
+            attempt.raw_response = content
+            if plain and self.json_mode:  # the plain call worked: params were the issue
+                self.json_mode = False
+            return content
 
     def _call(self, messages: list[dict], plain: bool):
         kwargs: dict = {"model": self.model, "messages": messages, "drop_params": True}

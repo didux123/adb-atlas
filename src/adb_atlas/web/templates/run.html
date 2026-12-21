@@ -2,18 +2,22 @@
 {% block content %}
 <p><a href="/runs">← Runs</a></p>
 <h1>{{ run.goal }} <span class="badge st-{{ run.status }}">{{ run.status }}</span></h1>
-<p class="muted">{{ run.device_id }} · {{ run.started_at }}{% if run.finished_at %} → {{ run.finished_at }}{% endif %}</p>
+<p class="muted">{{ run.device_id }} · {{ run.started_at }}{% if run.finished_at %} → {{ run.finished_at }}{% endif %} · {{ run.ai_calls }} appel(s) IA</p>
 <h2>Variables</h2>
 <table>{% for k, v in run.variables.items() %}<tr><td>{{ k }}</td><td><code>{{ v }}</code></td></tr>{% else %}<tr><td class="muted">aucune</td></tr>{% endfor %}</table>
-<h2>Étapes</h2>
+<h2 id="ai">Étapes et appels IA</h2>
 <table>
 <tr><th>#</th><th>Source</th><th>Écran</th><th>Action</th><th>Résultat</th></tr>
-{% for s in steps %}
-<tr><td>{{ s.idx }}</td>
+{% for kind, s in items %}
+{% if kind == "step" %}
+<tr class="step"><td>{{ s.idx }}</td>
 <td><span class="badge src-{{ s.source }}">{{ s.source }}</span></td>
 <td>{% if s.screen_id %}<a href="/screens/{{ s.screen_id }}">{{ s.screen_id }}</a>{% endif %}</td>
 <td><code>{{ s.action | action }}</code></td>
 <td>{% if s.executed is none %}<span class="muted">…</span>{% elif s.outcome_error %}<span class="badge st-failed">{{ s.outcome_error }}</span>{% else %}✓{% endif %}</td></tr>
+{% else %}
+{% include "_ai_call.html" %}
+{% endif %}
 {% endfor %}
 </table>
 {% endblock %}

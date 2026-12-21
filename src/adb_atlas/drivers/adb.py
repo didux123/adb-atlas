@@ -19,6 +19,11 @@ from adb_atlas.screen.parse import InvalidDump, local_state, parse_dump
 from adb_atlas.screen.selector import resolve_selector
 
 REMOTE_DIR = "/sdcard/Pictures/AdbAtlas"
+# SecurityException "... requires INJECT_EVENTS permission" (MIUI default)
+INJECT_REFUSED = (
+    "input injection refused by the phone "
+    "(MIUI: enable 'USB debugging (Security settings)')"
+)
 _PNG_MAGIC = b"\x89PNG\r\n\x1a\n"
 _VERSION = re.compile(r"versionName=(\S+)")
 # "package/activity" lines of `cmd package query-activities --brief`; anything else
@@ -221,6 +226,8 @@ class AdbDriver:
         except _TypeFailed as e:
             return Outcome(ok=False, error=str(e))
         except Exception as e:  # noqa: BLE001  # any device failure is reported, never raised
+            if "INJECT_EVENTS" in str(e):  # MIUI: input injection off by default
+                return Outcome(ok=False, error=INJECT_REFUSED)
             return Outcome(ok=False, error=str(e) or type(e).__name__)
         return Outcome(ok=True)
 

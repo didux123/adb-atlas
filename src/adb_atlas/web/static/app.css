@@ -27,3 +27,8 @@ summary { cursor: pointer; }
 .card.inactive { opacity: .55; }
 .live { color: #999; font-size: 12px; }
 .live.on { color: #16a34a; }
+pre { font-size: 12px; white-space: pre-wrap; word-break: break-all; max-height: 24rem; overflow: auto; margin: .3rem 0; padding: .4rem; border: 1px solid var(--b); border-radius: 6px; }
+.ai-call td { background: #8b5cf60d; }
+.ai-ok { background: #16a34a33; }
+.ai-invalid { background: #f59e0b33; }
+.ai-error { background: #dc262633; }

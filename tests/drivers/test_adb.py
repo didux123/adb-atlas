@@ -320,3 +320,19 @@ def test_screenshot_pil_image_encoded_to_png():
     dev.screenshot = lambda format=None: Image.new("RGB", (4, 4), "red")
     shot = driver(dev).observe().screenshot
     assert shot.startswith(b"\x89PNG")
+
+
+def test_inject_events_refusal_is_explained(fake_device):
+    def refuse(x, y):
+        raise RuntimeError(
+            "java.lang.SecurityException: Injecting to another application "
+            "requires INJECT_EVENTS permission"
+        )
+
+    fake_device.click = refuse
+    out = driver(fake_device).execute(Action(type="tap", target=T_EDIT, source="atlas"))
+    assert not out.ok
+    assert out.error == (
+        "input injection refused by the phone "
+        "(MIUI: enable 'USB debugging (Security settings)')"
+    )

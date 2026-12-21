@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 from pathlib import Path
+from typing import Any
 
 from fastapi import FastAPI, HTTPException, Request
 from fastapi.responses import HTMLResponse, Response
@@ -39,11 +40,31 @@ def _action(a: dict | None) -> str:
     return " ".join(parts)
 
 
+def _indent(value: object) -> str:
+    return json.dumps(value, ensure_ascii=False, indent=2, default=str)
+
+
+def timeline(
+    steps: list[dict[str, Any]], calls: list[dict[str, Any]]
+) -> list[tuple[str, dict[str, Any]]]:
+    """Steps and AI calls in run order: each call just before the step it led to."""
+    end = float("inf")
+
+    def key(item: tuple[str, dict[str, Any]]) -> tuple[float, int, int]:
+        kind, row = item
+        idx = row["idx"] if kind == "step" else row["step_idx"]
+        return (end if idx is None else idx, 0 if kind == "ai" else 1, row["id"])
+
+    items = [("step", s) for s in steps] + [("ai", c) for c in calls]
+    return sorted(items, key=key)
+
+
 def create_app(store: AtlasStore, poll_interval: float = POLL_INTERVAL) -> FastAPI:
     app = FastAPI(title="ADB Atlas", docs_url=None, redoc_url=None)
     templates = Jinja2Templates(directory=str(HERE / "templates"))
     templates.env.filters["pretty"] = _pretty
     templates.env.filters["action"] = _action
+    templates.env.filters["indent"] = _indent
     app.mount("/static", StaticFiles(directory=str(HERE / "static")), name="static")
 
     def page(request: Request, name: str, **ctx: object) -> HTMLResponse:
@@ -115,7 +136,8 @@ def create_app(store: AtlasStore, poll_interval: float = POLL_INTERVAL) -> FastA
         run = next((r for r in store.recent_runs(500) if r["id"] == run_id), None)
         if run is None:
             raise HTTPException(404, "unknown run")
-        return page(request, "run.html", run=run, steps=store.run_steps(run_id))
+        items = timeline(store.run_steps(run_id), store.ai_calls(run_id))
+        return page(request, "run.html", run=run, items=items)
 
     @app.get("/devices", response_class=HTMLResponse)
     def devices_page(request: Request):

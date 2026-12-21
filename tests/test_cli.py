@@ -611,3 +611,29 @@ def test_devices_empty(monkeypatch, store):
     monkeypatch.setattr(cli_mod, "make_atlas", lambda max_steps=None: atlas)
     r = runner.invoke(app, ["devices"])
     assert r.exit_code == 0 and "no device" in r.output
+
+
+def test_verbose_prints_one_line_per_ai_call(monkeypatch, store):
+    from adb_atlas.ai.schema import NavigatorError
+
+    def boom(req):
+        raise NavigatorError("quota s3cr3t")
+
+    atlas = Atlas(
+        AtlasConfig(db_url=store.db_url), navigator=FakeNavigator(boom), store=store
+    )
+    driver = StubDriver()
+    driver.observe = lambda: cli_mod.Observation(
+        ui_dump=dump("messages_list_3.xml"),
+        package="com.google.android.apps.messaging",
+        screen_size=(1080, 2400),
+    )
+    monkeypatch.setattr(cli_mod, "make_atlas", lambda max_steps=None: atlas)
+    monkeypatch.setattr(cli_mod, "make_driver", lambda serial: driver)
+    r = invoke("--secret", "c=s3cr3t", "--verbose")
+    assert r.exit_code == 1
+    line = next(x for x in r.output.splitlines() if x.startswith("[ai call]"))
+    assert "error" in line and "ms" in line
+    assert "s3cr3t" not in r.output
+    r = invoke("--secret", "c=s3cr3t")  # not verbose: no AI line
+    assert "[ai call]" not in r.output

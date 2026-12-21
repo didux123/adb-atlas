@@ -144,3 +144,36 @@ def test_device_upsert_on_postgres(pg_store):
             )
         ).scalar()
     assert typ == "jsonb"
+
+
+def test_ai_calls_on_postgres_notify_and_cascade(pg_store):
+    import json
+
+    import psycopg
+    from sqlalchemy import delete
+
+    from adb_atlas.knowledge.models import Run
+    from adb_atlas.web.live import conninfo
+
+    run_id = pg_store.create_run("d", "G", {})
+    with psycopg.connect(conninfo(pg_store.db_url), autocommit=True) as conn:
+        conn.execute("LISTEN atlas_events")
+        call_id = pg_store.add_ai_call(
+            run_id,
+            step_idx=0,
+            model="m",
+            hint=None,
+            request={"goal": "G", "has_screenshot": False},
+            attempts=[{"raw_response": "{}", "error": None, "latency_ms": 1}],
+            response=None,
+            outcome="error",
+            error="boom",
+            total_latency_ms=1,
+        )
+        events = [json.loads(n.payload) for n in conn.notifies(timeout=2, stop_after=2)]
+    assert {"type": "ai_call", "id": call_id, "run_id": run_id} in events
+    assert pg_store.ai_calls(run_id)[0]["request"]["goal"] == "G"
+    assert pg_store.recent_runs()[0]["ai_calls"] == 1
+    with pg_store._sessions.begin() as s:
+        s.execute(delete(Run).where(Run.id == run_id))
+    assert pg_store.ai_calls(run_id) == []
