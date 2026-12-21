@@ -133,7 +133,7 @@ Contrat :
 - `run.finish("aborted")` sert à **votre propre garde-fou** : votre outil s'arrête de lui-même (envoi final bloqué, annulation, Ctrl-C). Les étapes déjà exécutées sont quand même validées comme apprises ; la dernière action proposée mais non exécutée ne l'est pas.
 - Quand Atlas renvoie `done` ou `failed`, **l'exécution est déjà close** : n'appelez pas `finish`. Appeler `finish` avec un *autre* statut après `done`/`failed` lève `RunFinishedError` ; répéter le *même* statut est sans effet.
 - `run.finish("done")` est un forçage facultatif : vous déclarez vous-même le but atteint.
-- Une exécution jamais terminée (crash) expire après `run_timeout` (30 min par défaut) et n'est pas validée. L'expiration se fait **par `run_timeout`** sur la ligne en base (au prochain `start_run`/`navigate` d'un processus quelconque) : un objet `Run` encore vivant dont la ligne a été passée en `expired` par un autre processus (inactif plus de `run_timeout` entre deux appels) **continue d'écrire** ses étapes, puis son statut final et ses validations. Réglez `run_timeout` au-dessus de la plus longue pause possible entre deux `next_step`.
+- Une exécution jamais terminée (crash) expire après `run_timeout` (30 min par défaut, ou le `timeout` donné à `start_run`) et n'est pas validée. L'expiration se fait **par `run_timeout`** sur la ligne en base (au prochain `start_run`/`navigate` d'un processus quelconque) : un objet `Run` encore vivant dont la ligne a été passée en `expired` par un autre processus (inactif plus de `run_timeout` entre deux appels) **continue d'écrire** ses étapes, puis son statut final et ses validations. Réglez `run_timeout` au-dessus de la plus longue pause possible entre deux `next_step`.
 - Après `done`/`failed`, `next_step`/`report` lèvent `RunFinishedError`. Répéter `finish` avec le même statut est sans effet.
 - `max_steps` (30 par défaut, `AtlasConfig.max_steps`) borne la longueur d'une exécution : au-delà, `failed`.
 
@@ -165,11 +165,49 @@ Atlas trouve et apprend le chemin ; **il ne juge pas si une action est risquée*
 | `wait` | dormir environ 1 s puis ré-observer (chargement, écran invalide) ; ne pas considérer comme une erreur |
 | `push_file` | copier `action.file_path` sur le téléphone (ex. `/sdcard/Pictures/…`) **et déclencher l'indexation média**, pour que la photo apparaisse **en premier** dans le sélecteur. La recette apprise dit alors « premier élément », valable quel que soit le fichier |
 | `query` | une **question au téléphone**, en liste fermée (`action.query`) : exécuter puis répondre avec `run.report(Outcome(ok=True, data=…))`, voir « Fiche appareil » ; ne change pas l'écran |
-| `need_variable` | une info manque (`action.missing.name`, `.description`) : appeler `run.provide({nom: valeur})` puis `next_step` à nouveau, ou abandonner avec `finish("aborted")` |
+| `need_variable` | une info manque (`action.missing` : `name`, `description`, `kind`, `secret`, `options`) : obtenir la valeur, appeler `run.provide({nom: valeur})` puis `next_step` à nouveau, ou abandonner avec `finish("aborted")`. Voir « Entrées fournies par l'appelant » |
 | `done` | but atteint : arrêter la boucle |
 | `failed` | impossible (raison dans `action.reason`) ou `max_steps` dépassé : arrêter la boucle |
 
 Après chaque action exécutée, appelez `run.report(Outcome(ok=...))`. Un échec d'exécution (élément introuvable, exception ADB) doit être signalé avec `ok=False` : Atlas change alors de stratégie.
+
+### Entrées fournies par l'appelant (code reçu par e-mail ou SMS, mot de passe, choix)
+
+Certaines infos, Atlas ne peut pas les connaître : le code de vérification envoyé par e-mail, un mot de passe, le choix d'un compte. Déclarez celles que votre outil sait obtenir avec `resolvables` ; l'IA **reprend ces noms** dans `need_variable`, ce qui permet à votre outil de brancher chaque nom sur son propre « résolveur ». Pour une info non déclarée, l'IA invente un nom court en snake_case.
+
+`action.missing.kind` vaut `text`, `otp_email`, `otp_sms`, `password`, `choice` (`options` = les choix visibles, 20 au plus) ou `file`. `secret` est toujours vrai pour `otp_*` et `password` : `provide()` enveloppe alors une simple `str` dans un `Secret` (jamais envoyée à l'IA, jamais stockée).
+
+Scénario « code par e-mail », de bout en bout :
+
+1. 1re exécution : sur l'écran du code, l'IA répond `need_variable` `otp_email` (`kind="otp_email"`). L'exécution reste `running` pendant que votre outil attend le mail.
+2. Votre outil appelle `run.provide({"otp_email": code})` ; l'IA est redemandée et apprend « taper `{otp_email}` + Valider ». L'étape apprise garde ce qui a été demandé (nom, type, secret, description).
+3. Exécutions suivantes : arrivé sur cet écran sans `otp_email`, Atlas renvoie **lui-même** le même `need_variable`, **sans appeler l'IA** ; après `provide()`, la recette reprend à cette étape, toujours sans IA. Les noms restent donc stables d'une exécution à l'autre.
+
+```python
+from datetime import timedelta
+from adb_atlas import ResolvableSpec
+
+run = atlas.start_run(
+    "emulator-5554", "Se connecter à {compte}", {"compte": "moi@exemple.fr"},
+    resolvables=[ResolvableSpec(name="otp_email", kind="otp_email",
+                                description="code reçu par e-mail")],
+    timeout=timedelta(hours=1),        # attente longue : l'exécution n'expire pas
+)
+while True:
+    action = run.next_step(observation())
+    if action.type in ("done", "failed"):
+        break
+    if action.type == "need_variable":
+        if action.missing.name == "otp_email":
+            code = fetch_code_from_mailbox()       # votre fonction, peut attendre
+            run.provide({"otp_email": code})       # str enveloppée en Secret
+            continue
+        run.finish("aborted")                      # info que l'outil ne sait pas fournir
+        break
+    run.report(mon_outil.execute(action))
+```
+
+`timeout` remplace `run_timeout` pour cette exécution seulement (colonne `runs.timeout_s`) : l'expiration de chaque exécution suit le sien. Un obstacle global (popup) n'émet jamais `need_variable` : s'il lui manque une variable, l'IA est consultée.
 
 ### Apprentissage et rejeu
 
@@ -291,6 +329,10 @@ uv run atlas run --device SERIAL --goal "Se connecter" --var login=moi --secret 
 # --entity : variable qui désigne une entité (contact, profil…), répétable
 uv run atlas run --device SERIAL --goal "Envoyer {message} à {contact}" \
     --var contact=0612345678 --var message=Salut --entity contact
+# --resolvable nom:type[:description] (répétable) ; --ask demande la valeur dans le terminal
+# (saisie masquée pour un secret, choix numérotés pour `choice`)
+uv run atlas run --device SERIAL --goal "Se connecter" --var login=moi \
+    --resolvable "otp_email:otp_email:code reçu par e-mail" --ask
 
 # Rejoindre un écran connu, sans IA
 uv run atlas navigate --device SERIAL --home --app com.google.android.apps.messaging
@@ -306,7 +348,7 @@ uv run atlas db upgrade     # migrations
 uv run atlas web            # page web en direct
 ```
 
-Options utiles de `run` : `--max-steps N`, `--verbose` (affiche les messages d'erreur et une ligne par appel IA : résultat, durée, indice ; secrets masqués), `--app PACKAGE` (lance l'app avant). `run` et `navigate` envoient la fiche du téléphone avec la première observation, et répondent aux `query` de l'IA. Codes de sortie : 0 réussi, 1 échec, 2 variable manquante, 130 Ctrl-C. Une erreur inattendue (exception du pilote, du téléphone…) termine l'exécution en `failed` (code 1) ; seuls la variable manquante et Ctrl-C la terminent en `aborted`.
+Options utiles de `run` : `--max-steps N`, `--verbose` (affiche les messages d'erreur et une ligne par appel IA : résultat, durée, indice ; secrets masqués), `--app PACKAGE` (lance l'app avant). `run` et `navigate` envoient la fiche du téléphone avec la première observation, et répondent aux `query` de l'IA. Avec `--ask`, une variable manquante est demandée dans le terminal (secret jamais affiché), puis l'exécution continue ; sans `--ask` (ou sans réponse), elle s'arrête avec le code 2. Codes de sortie : 0 réussi, 1 échec, 2 variable manquante, 130 Ctrl-C. Une erreur inattendue (exception du pilote, du téléphone…) termine l'exécution en `failed` (code 1) ; seuls la variable manquante et Ctrl-C la terminent en `aborted`.
 
 ## Page web
 
