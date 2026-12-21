@@ -21,6 +21,8 @@ from adb_atlas.contract import (
     ResolvableSpec,
     Secret,
     VariableValue,
+    merge_resolvable,
+    printable,
 )
 from adb_atlas.engine.run import RunFinishedError
 from adb_atlas.knowledge.store import upgrade
@@ -201,36 +203,49 @@ def run(
         if app_package
         else None
     )
-    code = _drive(run_, driver, variables, verbose, launch, ask=ask)
+    code = _drive(
+        run_, driver, variables, verbose, launch, ask=ask, resolvables=resolvables
+    )
     if code:
         raise typer.Exit(code)
 
 
 def _ask_value(missing: MissingVariable) -> VariableValue | None:
     """Prompt for a missing variable; None if the user gave nothing (EOF, Ctrl-D).
-    A secret is read hidden and never echoed."""
-    if missing.kind == "choice" and missing.options:
-        for i, option in enumerate(missing.options, 1):
-            typer.echo(f"  {i}) {option}")
+    A secret is read hidden and never echoed; AI-written labels are shown without
+    control characters."""
+    options = missing.options if missing.kind == "choice" else None
+    for i, option in enumerate(options or [], 1):
+        typer.echo(f"  {i}) {printable(option)}")
     label = f"{missing.name} ({missing.kind})"
     if missing.description:
-        label += f" — {missing.description}"
+        label += f" — {printable(missing.description)}"
     try:
         raw: str = typer.prompt(label, hide_input=missing.secret)
     except (typer.Abort, click.exceptions.Abort):  # EOF / Ctrl-D
         return None
+    if options:
+        raw = _pick(raw, options)
     if missing.secret:
         return Secret(raw)
-    if missing.kind == "choice" and missing.options:
-        if raw.strip().isdigit() and 1 <= int(raw) <= len(missing.options):
-            return missing.options[int(raw) - 1]
-        return raw
     if missing.kind == "file":
         if not Path(raw).is_file():
-            typer.echo(f"file not found: {raw}", err=True)
+            typer.echo(f"file not found: {printable(raw)}", err=True)
             return None
         return File(path=raw)
     return raw
+
+
+def _pick(raw: str, options: list[str]) -> str:
+    """A numbered choice ("2") → its option; anything else is kept as typed."""
+    text = raw.strip()
+    if not text.isdecimal():
+        return raw
+    try:
+        number = int(text)
+    except ValueError:
+        return raw
+    return options[number - 1] if 1 <= number <= len(options) else raw
 
 
 def _drive(
@@ -241,6 +256,7 @@ def _drive(
     launch: Action | None = None,
     *,
     ask: bool = False,
+    resolvables: list[ResolvableSpec] | None = None,
 ) -> int:
     """Observe → next_step → execute until done/failed; returns the exit code.
 
@@ -270,6 +286,9 @@ def _drive(
                 break
             if action.type == "need_variable":
                 missing = action.missing
+                if missing is not None:  # the declared secrecy wins (task 17)
+                    declared = {r.name: r for r in resolvables or []}
+                    missing = merge_resolvable(missing, declared.get(missing.name))
                 value = _ask_value(missing) if ask and missing is not None else None
                 if value is not None:
                     assert missing is not None
@@ -278,7 +297,8 @@ def _drive(
                     continue
                 name = missing.name if missing else "?"
                 desc = missing.description if missing else ""
-                typer.echo(f"missing variable: {name} {desc}".rstrip(), err=True)
+                line = f"missing variable: {name} {printable(desc)}".rstrip()
+                typer.echo(line, err=True)
                 run_.finish("aborted")
                 code = 2
                 break

@@ -755,3 +755,180 @@ def test_bad_resolvable_exits_2(stubs, raw):
     stubs([act("done")])
     r = invoke("--resolvable", raw)
     assert r.exit_code == 2
+
+
+def test_ask_secret_choice_maps_then_wraps(stubs):
+    _, run, _ = stubs(
+        [
+            _need(
+                name="c",
+                description="choix",
+                kind="choice",
+                secret=True,
+                options=["Perso", "Pro"],
+            ),
+            act("done"),
+        ]
+    )
+    r = runner.invoke(
+        app, ["run", "--device", "S", "--goal", "G", "--ask"], input="2\n"
+    )
+    assert r.exit_code == 0, r.output
+    value = run.provided["c"]
+    assert isinstance(value, Secret) and value.reveal() == "Pro"
+
+
+def test_ask_choice_unicode_digit_does_not_crash(stubs):
+    _, run, _ = stubs(
+        [
+            _need(name="c", description="choix", kind="choice", options=["A"]),
+            act("done"),
+        ]
+    )
+    r = runner.invoke(
+        app, ["run", "--device", "S", "--goal", "G", "--ask"], input="²\n"
+    )
+    assert r.exit_code == 0, r.output
+    assert run.provided == {"c": "²"}
+
+
+def test_ask_text_need_of_password_resolvable_is_hidden(stubs):
+    pw = "hunter2secret"
+    _, run, _ = stubs([_need(name="pwd", description="mdp"), act("done")])
+    r = runner.invoke(
+        app,
+        [
+            "run",
+            "--device",
+            "S",
+            "--goal",
+            "G",
+            "--ask",
+            "--resolvable",
+            "pwd:password",
+        ],
+        input=pw + "\n",
+    )
+    assert r.exit_code == 0, r.output
+    assert isinstance(run.provided["pwd"], Secret) and pw not in r.output
+
+
+def test_ask_strips_control_chars_from_echo(stubs):
+    from adb_atlas.contract import Action, MissingVariable
+
+    missing = MissingVariable.model_construct(
+        name="c",
+        description="x\x1b]0;pwn\x07y",
+        kind="choice",
+        secret=False,
+        options=["A\x1b[2J"],
+    )
+    _, _run, _ = stubs(
+        [
+            Action(type="need_variable", source="atlas").model_copy(
+                update={"missing": missing}
+            ),
+            act("done"),
+        ]
+    )
+    r = runner.invoke(
+        app, ["run", "--device", "S", "--goal", "G", "--ask"], input="1\n"
+    )
+    assert r.exit_code == 0, r.output
+    assert "\x1b" not in r.output and "\x07" not in r.output
+
+
+def test_full_run_password_resolvable_with_ai_text_kind(monkeypatch, store):
+    """Reviewer probe: --resolvable pwd:password while the AI says kind=text.
+    The password (also shown on screen) never reaches the output nor the DB."""
+    from fake_device import FakeDevice
+    from sqlalchemy import text
+
+    from adb_atlas.contract import MissingVariable
+    from adb_atlas.drivers.adb import AdbDriver
+
+    pw = "hunter2secret"
+    edit = idx("conversation_empty.xml", "compose_message_text")
+    send = idx("conversation_empty.xml", "send_message_button_icon")
+
+    def r(actions=None, goal_reached=False):
+        return NavigatorResponse(
+            screen_name="Login",
+            screen_description="d",
+            is_obstacle=False,
+            actions=actions or [],
+            goal_reached=goal_reached,
+        )
+
+    nav = FakeNavigator(
+        [
+            r(
+                [
+                    AiAction(
+                        type="need_variable",
+                        missing=MissingVariable(
+                            name="pwd", description="mot de passe", kind="text"
+                        ),
+                    )
+                ]
+            ),
+            r(
+                [
+                    AiAction(
+                        type="type_text", element_index=edit, text_template="{pwd}"
+                    ),
+                    AiAction(type="tap", element_index=send),
+                ]
+            ),
+            r(goal_reached=True),
+            r(goal_reached=True),
+        ]
+    )
+    atlas = Atlas(AtlasConfig(db_url=store.db_url), navigator=nav, store=store)
+    filled = dump("conversation_filled.xml").replace(
+        'text="Bonjour Paul"', f'text="{pw}"'
+    )
+
+    class Phone(FakeDevice):
+        stage = 0
+
+        def dump_hierarchy(self):
+            return filled if self.stage == 1 else dump("conversation_empty.xml")
+
+        def app_current(self):
+            return {"package": "com.google.android.apps.messaging", "activity": ".C"}
+
+        def send_keys(self, text, clear=False):
+            super().send_keys(text, clear)
+            self.stage = 1
+
+        def click(self, x, y):
+            super().click(x, y)
+            if self.stage == 1:
+                self.stage = 2
+
+    phone = Phone()
+    monkeypatch.setattr(cli_mod, "make_atlas", lambda max_steps=None: atlas)
+    monkeypatch.setattr(
+        cli_mod,
+        "make_driver",
+        lambda serial: AdbDriver(serial, device=phone, sleep=lambda s: None),
+    )
+    monkeypatch.setattr(cli_mod, "_sleep", lambda s: None)
+    res = runner.invoke(
+        app,
+        ["run", "--device", "S", "--goal", "Se connecter", "--ask", "--verbose"]
+        + ["--resolvable", "pwd:password"],
+        input=pw + "\n",
+    )
+    assert res.exit_code == 0, res.output
+    assert ("send_keys", pw) in phone.calls
+    assert pw not in res.output
+    rows = []
+    with store.engine.connect() as conn:
+        names = conn.execute(
+            text("SELECT name FROM sqlite_master WHERE type='table'")
+        ).scalars()
+        for name in list(names):
+            rows += [repr(row) for row in conn.execute(text(f'SELECT * FROM "{name}"'))]
+    assert pw not in "\n".join(rows)

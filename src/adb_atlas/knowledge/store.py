@@ -144,6 +144,10 @@ def _policy_record(row: Policy) -> PolicyRecord:
     )
 
 
+# upper bound applied to a stored runs.timeout_s (start_run allows 7 days)
+_MAX_TIMEOUT_S = 366 * 86400
+
+
 def _iso(value: datetime | None) -> str | None:
     if value is None:
         return None
@@ -702,10 +706,14 @@ class AtlasStore:
             for run_id, updated_at, timeout_s in rows:
                 if updated_at.tzinfo is None:  # SQLite returns naive UTC
                     updated_at = updated_at.replace(tzinfo=UTC)
-                limit = (
-                    older_than if timeout_s is None else timedelta(seconds=timeout_s)
-                )
-                if updated_at < now - limit:
+                limit = older_than
+                if timeout_s is not None:  # clamped: a bad row never blocks others
+                    limit = timedelta(seconds=min(max(timeout_s, 1), _MAX_TIMEOUT_S))
+                try:
+                    stale = updated_at < now - limit
+                except OverflowError:  # an absurd default: never expired
+                    stale = False
+                if stale:
                     ids.append(run_id)
             if not ids:
                 return 0

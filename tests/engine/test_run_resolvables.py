@@ -195,3 +195,65 @@ def test_need_not_provided_drops_the_replayed_recipe(atlas_factory, store):
     assert again.type == "need_variable" and run._need_resume == "otp_email"
     run.provide({"other": "x"})  # not the variable asked: back to the AI path
     assert run._recipe is None and nav.requests == []
+
+
+# ---- fix round 1 -----------------------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    "timeout", [timedelta.max, timedelta(days=7, seconds=1), timedelta(days=36500)]
+)
+def test_start_run_rejects_timeout_over_7_days(atlas_factory, timeout):
+    atlas = atlas_factory(FakeNavigator([]))
+    with pytest.raises(ValueError, match="timeout"):
+        atlas.start_run("d", GOAL, {}, timeout=timeout)
+    atlas.start_run("d", GOAL, {})  # nothing stored: later runs still start
+
+
+def test_start_run_accepts_7_days(atlas_factory, store):
+    run = atlas_factory(FakeNavigator([])).start_run(
+        "d", GOAL, {}, timeout=timedelta(days=7)
+    )
+    assert _timeout_s(store, run.id) == 7 * 86400
+
+
+def test_resolvable_secrecy_wins_over_ai_text_kind(atlas_factory, store):
+    pwd = ResolvableSpec(name="pwd", kind="password")
+    nav = FakeNavigator(
+        [need(name="pwd", kind="text", description="mot de passe"), code_resp("pwd")]
+    )
+    run = atlas_factory(nav).start_run("d", GOAL, {}, resolvables=[pwd])
+    a = run.next_step(obs("conversation_empty.xml"))
+    assert a.missing.kind == "password" and a.missing.secret is True
+    run.provide({"pwd": "hunter2secret"})
+    assert isinstance(run._variables["pwd"], Secret)
+    run.next_step(obs("conversation_empty.xml"))
+    run.report(Outcome(ok=True))
+    run.next_step(obs("conversation_filled.xml"))
+    run.report(Outcome(ok=True))
+    run.finish("done")
+    screen_id = store.run_steps(run.id)[0]["screen_id"]
+    step = store.get_policy(GOAL, screen_id).recipe[0]
+    assert step.need.kind == "password" and step.need.secret is True
+    # replay with a run that declares the resolvable as plain text: stored wins
+    run2 = atlas_factory(FakeNavigator([])).start_run("d", GOAL, {})
+    b = run2.next_step(obs("conversation_empty.xml"))
+    assert b.missing.secret is True
+    assert "hunter2secret" not in dump_all_tables(store.engine)
+
+
+def test_stored_text_need_merged_with_secret_resolvable(atlas_factory, store):
+    # learned without resolvables (non-secret text need), replayed with one
+    nav = FakeNavigator([need(name="pwd", kind="text"), code_resp("pwd")])
+    run = atlas_factory(nav).start_run("d", GOAL, {})
+    run.next_step(obs("conversation_empty.xml"))
+    run.provide({"pwd": "plainvalue"})
+    run.next_step(obs("conversation_empty.xml"))
+    run.report(Outcome(ok=True))
+    run.next_step(obs("conversation_filled.xml"))
+    run.report(Outcome(ok=True))
+    run.finish("done")
+    spec = ResolvableSpec(name="pwd", kind="password")
+    run2 = atlas_factory(FakeNavigator([])).start_run("d", GOAL, {}, resolvables=[spec])
+    b = run2.next_step(obs("conversation_empty.xml"))
+    assert b.missing.kind == "password" and b.missing.secret is True

@@ -11,6 +11,7 @@ from adb_atlas.contract import (
     RunStatus,
     Target,
     VariableValue,
+    merge_resolvable,
 )
 from adb_atlas.engine import serve
 from adb_atlas.engine.discover import HISTORY_SIZE
@@ -88,9 +89,9 @@ class Serving:
         """What to ask for a variable a replayed step lacks: the need stored with
         the step (the same name/kind/secret as when learned), else the caller's
         resolvable of that name, else a plain text input."""
-        if step.need is not None and step.need.name == name:
-            return step.need
         spec = self._resolvables.get(name)
+        if step.need is not None and step.need.name == name:
+            return merge_resolvable(step.need, spec)
         if spec is not None:
             return MissingVariable(
                 name=name,
@@ -174,6 +175,9 @@ class Serving:
         """Record the action as a run step (masked) and count it."""
         self._last_action = action
         if action.type == "need_variable" and action.missing is not None:
+            # the caller's declared secrecy/kind wins over the AI's (task 17)
+            spec = self._resolvables.get(action.missing.name)
+            action.missing = merge_resolvable(action.missing, spec)
             ident = ctx.ident if ctx is not None else None
             self._needs[action.missing.name] = (action.missing, ident)
         self._last_row = self._store.add_run_step(

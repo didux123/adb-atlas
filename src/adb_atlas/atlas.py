@@ -19,6 +19,8 @@ from adb_atlas.knowledge.graph import default_root
 from adb_atlas.knowledge.store import AtlasStore, ScreenRecord
 
 _FALSE = {"0", "false", "no", "off"}
+# longest per-run timeout (start_run): a wait for an email, never "forever"
+MAX_RUN_TIMEOUT = timedelta(days=7)
 
 
 @dataclass
@@ -90,7 +92,7 @@ class Atlas:
         or SMS code, a password...): the AI reuses their names in need_variable,
         so the caller can route each to its own resolver, then `run.provide()`.
         `timeout`: this run's inactivity timeout (default `config.run_timeout`),
-        e.g. longer when waiting for an email."""
+        e.g. longer when waiting for an email; at most 7 days."""
         if not goal.strip():
             raise ValueError("goal must not be empty")
         if isinstance(entity_vars, str):
@@ -101,8 +103,8 @@ class Atlas:
         names = [spec.name for spec in resolvables]
         if len(names) != len(set(names)):
             raise ValueError("duplicate resolvable names")
-        if timeout is not None and timeout <= timedelta(0):
-            raise ValueError("timeout must be positive")
+        if timeout is not None and not timedelta(0) < timeout <= MAX_RUN_TIMEOUT:
+            raise ValueError("timeout must be positive and at most 7 days")
         timeout_s = None if timeout is None else math.ceil(timeout.total_seconds())
         navigator = self.navigator  # fails before a run row is created
         self.store.expire_stale_runs(self.config.run_timeout)

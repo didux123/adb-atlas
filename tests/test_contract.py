@@ -72,3 +72,16 @@ def test_resolvable_spec():
         ResolvableSpec(name="x", kind="nope")
     with pytest.raises(ValidationError):
         ResolvableSpec(name="not a name", kind="text")
+
+
+def test_missing_variable_strips_control_chars_and_caps_description():
+    m = MissingVariable(
+        name="c",
+        description="code\x1b]0;pwn\x07 du\r mail\x00" + "x" * 300,
+        kind="choice",
+        options=["Pe\x1b[31mrso", "Pro\x9b"],
+    )
+    assert "\x1b" not in m.description and "\r" not in m.description
+    assert "\x07" not in m.description and "\x00" not in m.description
+    assert len(m.description) <= 200
+    assert m.options == ["Pe[31mrso", "Pro"]

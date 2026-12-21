@@ -381,3 +381,17 @@ def test_expire_honours_per_run_timeout(store):
     assert store.expire_stale_runs(timedelta(minutes=30)) == 2
     statuses = {r["id"]: r["status"] for r in store.recent_runs()}
     assert statuses == {long_wait: "running", short: "expired", default: "expired"}
+
+
+def test_expire_survives_absurd_stored_timeout(store):
+    huge = store.create_run("dev", "G", {}, timeout_s=2**62)
+    stale = store.create_run("dev", "G2", {})
+    with store._sessions.begin() as s:
+        s.execute(
+            update(Run)
+            .where(Run.id.in_([huge, stale]))
+            .values(updated_at=utcnow() - timedelta(hours=2))
+        )
+    assert store.expire_stale_runs(timedelta(minutes=30)) == 1
+    statuses = {r["id"]: r["status"] for r in store.recent_runs()}
+    assert statuses == {huge: "running", stale: "expired"}

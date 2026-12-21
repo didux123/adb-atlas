@@ -1,6 +1,7 @@
 """Public contract between the calling tool and Atlas."""
 
 import re
+import unicodedata
 from typing import Any, Literal
 
 from pydantic import BaseModel, field_validator, model_validator
@@ -100,7 +101,18 @@ NeedKind = Literal["text", "otp_email", "otp_sms", "password", "choice", "file"]
 SECRET_KINDS: frozenset[str] = frozenset({"otp_email", "otp_sms", "password"})
 MAX_OPTIONS = 20
 MAX_OPTION_LEN = 80
+MAX_DESCRIPTION_LEN = 200
 _NAME = re.compile(r"^\w+$")
+
+
+def printable(text: str) -> str:
+    """`text` without control/format characters (ESC, OSC, BEL, \r, NUL, C1...):
+    an AI-written label can never drive a terminal."""
+    return "".join(
+        " " if ch in "\t\n" else ch
+        for ch in text
+        if ch in "\t\n" or not unicodedata.category(ch).startswith("C")
+    )
 
 
 class MissingVariable(BaseModel):
@@ -114,11 +126,17 @@ class MissingVariable(BaseModel):
     secret: bool = False
     options: list[str] | None = None  # the visible choices, for kind "choice"
 
+    @field_validator("description")
+    @classmethod
+    def _clean_description(cls, value: str) -> str:
+        return printable(value)[:MAX_DESCRIPTION_LEN]
+
     @field_validator("options")
     @classmethod
     def _bounded_options(cls, value: list[str] | None) -> list[str] | None:
         if value is None:
             return value
+        value = [printable(option) for option in value]
         if len(value) > MAX_OPTIONS:
             raise ValueError(f"at most {MAX_OPTIONS} options")
         if any(len(option) > MAX_OPTION_LEN for option in value):
@@ -179,3 +197,17 @@ class Outcome(BaseModel):
 
 
 RunStatus = Literal["running", "done", "aborted", "failed", "expired"]
+
+
+def merge_resolvable(
+    missing: MissingVariable, spec: ResolvableSpec | None
+) -> MissingVariable:
+    """A need of a name the caller declared: the caller's secrecy always wins
+    (secret if either says so) and its kind replaces a plain "text" kind."""
+    if spec is None or spec.name != missing.name:
+        return missing
+    kind = spec.kind if missing.kind == "text" else missing.kind
+    secret = missing.secret or spec.secret or kind in SECRET_KINDS
+    if kind == missing.kind and secret == missing.secret:
+        return missing
+    return missing.model_copy(update={"kind": kind, "secret": secret})

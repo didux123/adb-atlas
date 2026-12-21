@@ -133,7 +133,7 @@ Contrat :
 - `run.finish("aborted")` sert à **votre propre garde-fou** : votre outil s'arrête de lui-même (envoi final bloqué, annulation, Ctrl-C). Les étapes déjà exécutées sont quand même validées comme apprises ; la dernière action proposée mais non exécutée ne l'est pas.
 - Quand Atlas renvoie `done` ou `failed`, **l'exécution est déjà close** : n'appelez pas `finish`. Appeler `finish` avec un *autre* statut après `done`/`failed` lève `RunFinishedError` ; répéter le *même* statut est sans effet.
 - `run.finish("done")` est un forçage facultatif : vous déclarez vous-même le but atteint.
-- Une exécution jamais terminée (crash) expire après `run_timeout` (30 min par défaut, ou le `timeout` donné à `start_run`) et n'est pas validée. L'expiration se fait **par `run_timeout`** sur la ligne en base (au prochain `start_run`/`navigate` d'un processus quelconque) : un objet `Run` encore vivant dont la ligne a été passée en `expired` par un autre processus (inactif plus de `run_timeout` entre deux appels) **continue d'écrire** ses étapes, puis son statut final et ses validations. Réglez `run_timeout` au-dessus de la plus longue pause possible entre deux `next_step`.
+- Une exécution jamais terminée (crash) expire après `run_timeout` (30 min par défaut, ou le `timeout` donné à `start_run`) et n'est pas validée. L'expiration se fait **par `run_timeout`** sur la ligne en base (au prochain `start_run`/`navigate` d'un processus quelconque) : un objet `Run` encore vivant dont la ligne a été passée en `expired` par un autre processus (inactif plus de `run_timeout` entre deux appels) **continue d'écrire** ses étapes, puis son statut final et ses validations. Réglez `run_timeout` au-dessus de la plus longue pause possible entre deux `next_step` ; pour une attente longue ponctuelle (code reçu par e-mail…), préférez le `timeout` de `start_run` (7 jours au plus), propre à cette exécution.
 - Après `done`/`failed`, `next_step`/`report` lèvent `RunFinishedError`. Répéter `finish` avec le même statut est sans effet.
 - `max_steps` (30 par défaut, `AtlasConfig.max_steps`) borne la longueur d'une exécution : au-delà, `failed`.
 
@@ -207,7 +207,7 @@ while True:
     run.report(mon_outil.execute(action))
 ```
 
-`timeout` remplace `run_timeout` pour cette exécution seulement (colonne `runs.timeout_s`) : l'expiration de chaque exécution suit le sien. Un obstacle global (popup) n'émet jamais `need_variable` : s'il lui manque une variable, l'IA est consultée.
+`timeout` remplace `run_timeout` pour cette exécution seulement (colonne `runs.timeout_s`, 7 jours au plus, sinon `ValueError`) : l'expiration de chaque exécution suit le sien. Le secret déclaré par l'appelant l'emporte : si `pwd` est déclaré `password` et que l'IA demande `pwd` en `text`, la demande devient `password`, secrète (et l'étape apprise le garde). Descriptions et choix écrits par l'IA sont débarrassés des caractères de contrôle (200 caractères au plus pour la description). Un obstacle global (popup) n'émet jamais `need_variable` : s'il lui manque une variable, l'IA est consultée.
 
 ### Apprentissage et rejeu
 
