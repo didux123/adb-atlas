@@ -99,6 +99,9 @@ def parse_dump(xml: str) -> UiNode:
     text = xml.strip()
     if not text:
         raise InvalidDump("empty dump")
+    starts = [i for i in (text.find("<?xml"), text.find("<hierarchy")) if i >= 0]
+    if starts:  # MIUI may print an error/stack trace before a valid dump
+        text = text[min(starts) :]
     end = text.find(_END_TAG)
     if end != -1:  # adb may append "UI hierchary dumped to: ..." after the XML
         text = text[: end + len(_END_TAG)]
@@ -110,6 +113,8 @@ def parse_dump(xml: str) -> UiNode:
         raise InvalidDump("dump has no node")
     root = UiNode(index=-1, class_name="hierarchy")
     _build(hierarchy, root)
+    if not root.children:
+        raise InvalidDump("no app nodes")
     for i, node in enumerate(iter_nodes(root)):
         node.index = i
     return root

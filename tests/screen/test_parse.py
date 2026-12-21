@@ -162,3 +162,24 @@ def test_compact_elements_disabled_and_password():
 def test_compact_elements_skips_plain_containers():
     lines = compact_elements(parse_dump(load("game_sparse.xml")))
     assert lines == []
+
+
+def test_systemui_only_dump_raises():
+    xml = load("messages_list_3.xml")
+    only = xml[: xml.index("</node>") + len("</node>")] + "</hierarchy>"
+    assert "com.android.systemui" in only
+    with pytest.raises(InvalidDump, match="no app nodes"):
+        parse_dump(only)
+
+
+def test_truncated_xml_raises():
+    xml = load("messages_list_3.xml")
+    with pytest.raises(InvalidDump):
+        parse_dump(xml[: xml.index("<node", 400) + 20])
+
+
+def test_error_noise_before_valid_xml_is_parsed():
+    xml = "ERROR: java.lang.NullPointerException\n\tat foo.Bar(Bar.java:1)\n" + load(
+        "game_sparse.xml"
+    )
+    assert len(list(iter_nodes(parse_dump(xml)))) == 2
