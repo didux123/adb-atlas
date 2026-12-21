@@ -78,8 +78,9 @@ class StubAtlas:
         self.started = None
         self.max_steps = None
 
-    def start_run(self, device_id, goal, variables):
+    def start_run(self, device_id, goal, variables, entity_vars=()):
         self.started = (device_id, goal, dict(variables))
+        self.entity_vars = list(entity_vars)
         return self.run
 
 
@@ -637,3 +638,10 @@ def test_verbose_prints_one_line_per_ai_call(monkeypatch, store):
     assert "s3cr3t" not in r.output
     r = invoke("--secret", "c=s3cr3t")  # not verbose: no AI line
     assert "[ai call]" not in r.output
+
+
+def test_run_passes_entity_vars(stubs):
+    atlas, _, _ = stubs([act("done")])
+    r = invoke("--var", "m=hi", "--var", "c=Paul", "--entity", "c")
+    assert r.exit_code == 0, r.output
+    assert atlas.entity_vars == ["c"]

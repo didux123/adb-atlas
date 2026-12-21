@@ -2,7 +2,7 @@
 
 from typing import Annotated, Any, Literal, Protocol
 
-from pydantic import BaseModel, Field, model_validator
+from pydantic import BaseModel, Field, field_validator, model_validator
 
 from adb_atlas.contract import MissingVariable, QueryKind
 
@@ -32,6 +32,8 @@ class NavigatorRequest(BaseModel):
     installed_apps: list[str] | None = None
     installed_apps_omitted: int = 0  # packages left out of the list above
     query_result: dict[str, Any] | None = None  # answer to the previous `query`
+    # variables identifying an entity (contact, user, profile...), per the caller
+    entity_vars: list[str] = []
 
 
 AiActionType = Literal[
@@ -91,6 +93,17 @@ class AiAction(BaseModel):
         return self
 
 
+class InstanceRef(BaseModel):
+    """A goal variable a screen is specific to, and the element showing it."""
+
+    template: str = Field(description='One variable template, e.g. "{contact}".')
+    element_index: int | None = Field(
+        default=None,
+        description="#N of the non-editable element that shows this instance on "
+        "the screen (e.g. the conversation header, the profile name); null if none.",
+    )
+
+
 class NavigatorResponse(BaseModel):
     screen_name: str
     screen_description: str
@@ -99,12 +112,24 @@ class NavigatorResponse(BaseModel):
     actions: list[AiAction]
     goal_reached: bool
     impossible_reason: str | None = None
-    screen_instance: list[str] = Field(
+    screen_instance: list[InstanceRef] = Field(
         default=[],
-        description="Templates of the goal variables this screen is specific to, "
-        'e.g. ["{contact}"] for a conversation with that contact; [] = the screen '
-        "is the same whatever the variables (generic).",
+        description="The goal variables this screen is specific to, each with the "
+        'element showing it, e.g. [{"template": "{contact}", "element_index": 2}] '
+        "for a conversation whose header shows that contact; [] = the screen is the "
+        "same whatever the variables (generic).",
     )
+
+    @field_validator("screen_instance", mode="before")
+    @classmethod
+    def _plain_templates(cls, value: Any) -> Any:
+        """A bare "{contact}" entry is accepted (no element)."""
+        if isinstance(value, list):
+            return [{"template": v} if isinstance(v, str) else v for v in value]
+        return value
+
+    def instance_templates(self) -> list[str]:
+        return [ref.template for ref in self.screen_instance]
 
 
 class AiAttempt(BaseModel):

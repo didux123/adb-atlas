@@ -196,3 +196,17 @@ def test_instance_templates_on_postgres(pg_store):
             {"i": p.id},
         ).scalar_one()
     assert kind == "array"
+    from adb_atlas.contract import Selector
+    from adb_atlas.instance import InstanceNode
+
+    node = InstanceNode(template="{contact}", selector=Selector(resource_id="x:id/t"))
+    pg_store.update_policy_recipe(
+        p.id, [RecipeStep(type="back")], instance_nodes=[node]
+    )
+    assert pg_store.get_policy("G", screen.id).instance_nodes == (node,)
+    with pg_store.engine.connect() as conn:
+        kind = conn.execute(
+            text("SELECT jsonb_typeof(instance_nodes) FROM policies WHERE id=:i"),
+            {"i": p.id},
+        ).scalar_one()
+    assert kind == "array"

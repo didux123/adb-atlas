@@ -495,8 +495,9 @@ def test_find_screens(store, abc):
 
 @pytest.mark.parametrize("templates", [["{contact}"], []])
 def test_navigate_excludes_edges_into_instance_screens(store, abc, templates):
-    """No variables in graph navigation: a screen specific to a variable instance
-    (recipe screen or terminal of such a policy) is never entered."""
+    """No variables in graph navigation: the recipe screen of a policy specific
+    to a variable instance is never entered; its terminal screen (e.g. the app's
+    home list after a send) stays reachable (task 16)."""
     policy = store.save_policy(
         scope="goal",
         goal="Envoyer {message} à {contact}",
@@ -509,15 +510,13 @@ def test_navigate_excludes_edges_into_instance_screens(store, abc, templates):
     store.record_transition(abc["A"], abc["B"], "x", fab)
     store.record_transition(abc["D"], abc["C"], "x", BACK)
     fx = store.goal_side_effect_steps(PKG)
-    assert fx.instance_screens == (
-        frozenset({abc["B"], abc["C"]}) if templates else frozenset()
-    )
+    assert fx.instance_screens == (frozenset({abc["B"]}) if templates else frozenset())
     atlas, nav = nav_atlas(store)
     a = atlas.navigate("d", abc["B"]).next_step(o("A"))
     b = atlas.navigate("d", abc["C"]).next_step(o("D"))
     if templates:
         assert a.type == "failed" and "no known path" in a.reason
-        assert b.type == "failed" and "no known path" in b.reason
     else:
-        assert a.type == "tap" and b.type == "back"
+        assert a.type == "tap"
+    assert b.type == "back"  # into the terminal screen: allowed either way
     assert nav.requests == []

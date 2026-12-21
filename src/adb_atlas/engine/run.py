@@ -3,27 +3,27 @@
 from __future__ import annotations
 
 import json
-from collections.abc import Mapping
+from collections.abc import Mapping, Sequence
 from typing import TYPE_CHECKING, Any, Literal
 
 from adb_atlas.ai.schema import Navigator
 from adb_atlas.contract import (
     Action,
-    MissingVariable,
     Observation,
     Outcome,
     QueryKind,
     RunStatus,
-    Target,
     VariableValue,
 )
 from adb_atlas.engine import serve
-from adb_atlas.engine.discover import ALREADY_SERVED_HINT, HISTORY_SIZE, Discovery
-from adb_atlas.engine.instance import mismatch_hint
+from adb_atlas.engine.discover import ALREADY_SERVED_HINT, Discovery
+from adb_atlas.engine.instances import Instances
 from adb_atlas.engine.observe import observe
 from adb_atlas.engine.query import Queries
 from adb_atlas.engine.replay import Replays
-from adb_atlas.engine.state import Ledger, ObsContext, Pending, Recipe, Resume, Source
+from adb_atlas.engine.serving import Serving
+from adb_atlas.engine.state import Ledger, ObsContext, Pending, Recipe, Resume
+from adb_atlas.instance import InstanceNode, mismatch_hint
 from adb_atlas.knowledge.store import AtlasStore
 from adb_atlas.recipe import RecipeStep
 
@@ -56,7 +56,19 @@ class RunFinishedError(RuntimeError):
     """next_step/report called on a run that is no longer running."""
 
 
-class Run(Discovery, Queries, Replays):
+def expected_instance(recipe: Recipe) -> tuple[InstanceNode, ...]:
+    """What the terminal screen of a goal-completing recipe must show. A replayed
+    recipe checked its instance before each step: nothing more. Otherwise its
+    templates; the nodes only when the terminal is the recipe's own screen (a
+    node selector designates a node of that screen)."""
+    if recipe.check_instance:
+        return ()
+    if recipe.terminal == recipe.screen_id:
+        return recipe.instance
+    return tuple(InstanceNode(template=n.template) for n in recipe.instance)
+
+
+class Run(Serving, Discovery, Queries, Replays, Instances):
     def __init__(
         self,
         *,
@@ -67,17 +79,23 @@ class Run(Discovery, Queries, Replays):
         config: AtlasConfig,
         store: AtlasStore,
         navigator: Navigator,
+        entity_vars: Sequence[str] = (),
     ) -> None:
         self.id = run_id
         self.device_id = device_id
         self.goal = goal
         self.status: RunStatus = "running"
         self._variables: dict[str, VariableValue] = dict(variables)
+        # variables identifying an entity (contact, profile...), per the caller
+        self._entity_vars: tuple[str, ...] = tuple(dict.fromkeys(entity_vars))
         self._config = config
         self._store = store
         self._nav = navigator
         self._steps = 0
         self._recipe: Recipe | None = None
+        # goal recipe interrupted (left mid-way for an obstacle): resumed at its
+        # position when its screen returns, dropped once another goal recipe starts
+        self._suspended: Recipe | None = None
         self._pending: Pending | None = None
         self._last_row: int | None = None
         # identity, local state and screen name of the previous observation
@@ -104,7 +122,7 @@ class Run(Discovery, Queries, Replays):
         self._expected_terminal: int | None = None
         self._expected_policy: int | None = None  # its completes_goal is on trial
         # its instance templates: the terminal counts only with the instance shown
-        self._expected_instance: tuple[str, ...] = ()
+        self._expected_instance: tuple[InstanceNode, ...] = ()
         self._content: str | None = None  # previous observation's scroll_content
         self._content_moved = False
         self._held_transition: tuple[int, RecipeStep] | None = None
@@ -165,16 +183,15 @@ class Run(Discovery, Queries, Replays):
             if pending is not None:
                 self._ledger.mark(pending)
             return
-        self._store.update_run_step(
-            self._last_row, executed=False, outcome_error=outcome.error
-        )
+        error = self._redact(outcome.error) if outcome.error else outcome.error
+        self._store.update_run_step(self._last_row, executed=False, outcome_error=error)
         if pending is not None:  # not executed: counted here, never as "unchanged"
             self._pending = None
             self._recipe = None
             self._ledger.unmark(pending.row_id)
             self._fail_policy(pending.policy_id)
             self._failed_pairs.add((pending.policy_id, pending.screen_id))
-            self._fail_hint = f"execution failed: {outcome.error or 'unknown error'}"
+            self._fail_hint = f"execution failed: {error or 'unknown error'}"
 
     def finish(self, status: Literal["done", "aborted", "failed"]) -> None:
         """End the run. Repeating the final status is a no-op; another one raises."""
@@ -197,6 +214,7 @@ class Run(Discovery, Queries, Replays):
         self._variables.update(variables)
         self._store.update_run_variables(self.id, serve.mask_variables(self._variables))
         self._recipe = None
+        self._suspended = None
         self._provided_on = self._ident
 
     def _count_exec_failure(self, outcome: Outcome) -> None:
@@ -210,9 +228,13 @@ class Run(Discovery, Queries, Replays):
         count = prev[1] + 1 if prev is not None and prev[0] == key else 1
         self._exec_failures = (key, count)
         if count >= MAX_SAME_EXEC_FAILURES:
-            error = outcome.error or "unknown error"
-            redact = serve.secret_redactor(self._variables)
-            self._stuck = STUCK_PREFIX + (redact(error) if redact else error)[:120]
+            error = self._redact(outcome.error or "unknown error")
+            self._stuck = STUCK_PREFIX + error[:120]
+
+    def _redact(self, text: str) -> str:
+        """Secret values (and their JSON-escaped forms) masked, before storage."""
+        redact = serve.secret_redactor(self._variables)
+        return redact(text) if redact else text
 
     # ---- learning --------------------------------------------------------------------
 
@@ -283,19 +305,29 @@ class Run(Discovery, Queries, Replays):
             return self._resume_query(ctx, resume)
         recipe = self._recipe
         looping = self._streak >= self._config.loop_threshold
+        if recipe is not None and recipe.pos >= len(recipe.steps):
+            self._recipe = None
+            same = ctx.screen_id == recipe.screen_id
+            if recipe.completes_goal or recipe.claims_goal:  # last step executed
+                self._expecting = True
+                learned = recipe.completes_goal
+                self._expected_terminal = recipe.terminal if learned else None
+                self._expected_policy = recipe.policy_id if learned else None
+                self._expected_instance = expected_instance(recipe) if learned else ()
+            elif same and recipe.scope == "goal" and not looping:
+                return self._extend(ctx, recipe)
+            recipe = None
+        suspended = self._suspended
+        if (
+            recipe is None
+            and suspended is not None
+            and ctx.screen_id == suspended.screen_id
+            and not looping
+        ):  # back from an obstacle: resume at its position (R2), never restart
+            self._suspended = None
+            self._recipe = recipe = suspended
         if recipe is not None:
-            if recipe.pos >= len(recipe.steps):
-                self._recipe = None
-                same = ctx.screen_id == recipe.screen_id
-                if recipe.completes_goal or recipe.claims_goal:  # last step executed
-                    self._expecting = True
-                    learned = recipe.completes_goal
-                    self._expected_terminal = recipe.terminal if learned else None
-                    self._expected_policy = recipe.policy_id if learned else None
-                    self._expected_instance = recipe.instance if learned else ()
-                elif same and recipe.scope == "goal" and not looping:
-                    return self._extend(ctx, recipe)
-            elif ctx.screen_id == recipe.screen_id:
+            if ctx.screen_id == recipe.screen_id:
                 if recipe.check_instance and not self._instance_ok(
                     recipe.instance, ctx
                 ):  # same screen, another instance (e.g. another conversation)
@@ -303,8 +335,9 @@ class Run(Discovery, Queries, Replays):
                     mismatch = mismatch_hint(recipe.instance)
                     return self._ask(ctx, serve.join_hints(hint, mismatch))
                 return self._serve(ctx)
-            else:
-                self._recipe = None  # popup or error screen: re-evaluate
+            self._recipe = None  # popup or error screen: re-evaluate
+            if recipe.scope == "goal" and 0 < recipe.pos < len(recipe.steps):
+                self._suspended = recipe  # kept until another goal recipe starts
         if self._expecting:  # never a blind goal replay while verifying the goal
             return self._verify_goal(ctx, hint, looping)
         if looping:
@@ -315,7 +348,9 @@ class Run(Discovery, Queries, Replays):
                 policy is not None and (policy.id, ctx.screen_id) in self._failed_pairs
             )
             if not failed and self._served_here(policy, ctx):  # a cycle: never redo
-                return self._ask(ctx, serve.join_hints(hint, ALREADY_SERVED_HINT))
+                # R1: served only, the first-visit recipe is never overwritten
+                hint = serve.join_hints(hint, ALREADY_SERVED_HINT)
+                return self._ask(ctx, hint, serve_only=True)
             mismatch = self._instance_mismatch(policy, ctx)
             if mismatch is not None:  # another instance shown: never replay
                 return self._ask(ctx, serve.join_hints(hint, mismatch))
@@ -324,180 +359,7 @@ class Run(Discovery, Queries, Replays):
                 return self._replay(ctx, policy)
         return self._ask(ctx, hint)
 
-    # ---- serving ---------------------------------------------------------------------
-
-    def _serve(self, ctx: ObsContext, fresh: serve.Fresh | None = None) -> Action:
-        """Serve the current recipe step. `fresh`: nodes the AI just designated."""
-        recipe = self._recipe
-        assert recipe is not None and ctx.screen is not None
-        pos = recipe.pos
-        step = recipe.steps[pos]
-        source: Source = "ai" if fresh is not None else recipe.source
-        target: Target | None = None
-        if fresh is not None and pos in fresh:
-            node, selector = fresh[pos]
-            target = serve.node_target(node, selector, ctx.obs.screen_size)
-        elif step.selectors:
-            found = serve.resolve_first(step.selectors, ctx, self._variables)
-            if found is None:
-                if fresh is not None:  # even the AI's answer can't be resolved
-                    self._fail_policy(recipe.policy_id)
-                    self._recipe = None
-                    return self._terminal("failed", "atlas", "selector not found", ctx)
-                if self._can_rescroll(recipe):  # target not visible yet: swipe again
-                    recipe.scrolls += 1
-                    swipe = recipe.steps[pos - 1]
-                    return self._emit_step(ctx, recipe, pos - 1, swipe, None, source)
-                return self._repair(ctx)
-            target = serve.node_target(found[1], found[0], ctx.obs.screen_size)
-        elif step.rel_point is not None:
-            target = Target(rel_point=step.rel_point)
-        action = self._emit_step(ctx, recipe, pos, step, target, source)
-        if action.type != "need_variable":
-            recipe.pos += 1
-            self._mark_served(recipe)
-        return action
-
-    def _can_rescroll(self, recipe: Recipe) -> bool:
-        """Scroll-until-visible: previous step a swipe, list still moving, bounded."""
-        return (
-            recipe.pos > 0
-            and recipe.steps[recipe.pos - 1].type == "swipe"
-            and self._content_moved
-            and recipe.scrolls < self._config.max_scrolls
-        )
-
-    def _emit_step(
-        self,
-        ctx: ObsContext,
-        recipe: Recipe,
-        pos: int,
-        step: RecipeStep,
-        target: Target | None,
-        source: Source,
-    ) -> Action:
-        """Turn a recipe step into an Action, record it and make it pending."""
-        assert ctx.screen is not None
-        reason = f"{ctx.screen.name} — step {pos + 1}/{len(recipe.steps)}"
-        bad_file = serve.file_problem(step, self._variables, source)
-        if bad_file is not None:  # push_file without a File variable: run fails
-            problem, penalise = bad_file
-            self._recipe = None
-            if penalise:
-                self._fail_policy(recipe.policy_id)
-            return self._terminal("failed", "atlas", problem, ctx)
-        try:
-            action = serve.step_action(
-                step, target, ctx, self._variables, source, reason
-            )
-        except KeyError as exc:  # template names a variable the caller did not give
-            self._recipe = None
-            name = exc.args[0]
-            missing = MissingVariable(name=name, description="required by the recipe")
-            return self._emit(
-                Action(
-                    type="need_variable",
-                    missing=missing,
-                    source=source,
-                    screen_id=ctx.screen.id,
-                    reason=f"unknown variable {name}",
-                ),
-                ctx,
-            )
-        self._emit(action, ctx, policy_id=recipe.policy_id, pos=pos, step=step)
-        assert self._last_row is not None
-        self._pending = Pending(
-            step,
-            recipe.policy_id,
-            recipe.scope,
-            self._last_row,
-            ctx.screen.id,
-            ctx.ident,
-            ctx.state,
-            ctx.fields,
-        )
-        self._history.append(serve.history_line(ctx.screen.name, step))
-        self._history = self._history[-HISTORY_SIZE:]
-        return action
-
-    def _emit(
-        self,
-        action: Action,
-        ctx: ObsContext | None = None,
-        *,
-        policy_id: int | None = None,
-        pos: int | None = None,
-        step: RecipeStep | None = None,
-    ) -> Action:
-        """Record the action as a run step (masked) and count it."""
-        self._last_action = action
-        self._last_row = self._store.add_run_step(
-            self.id,
-            screen_id=ctx.screen_id if ctx else None,
-            policy_id=policy_id,
-            recipe_pos=pos,
-            action=serve.masked_action(action, step, self._variables),
-            source=action.source,
-        )
-        self._steps += 1
-        return action
-
-    def _terminal(
-        self,
-        status: Literal["done", "failed"],
-        source: Source,
-        reason: str,
-        ctx: ObsContext | None = None,
-        *,
-        penalise: bool = False,
-    ) -> Action:
-        """Return done/failed and end the run.
-
-        `penalise`: the run got stuck (max_steps, impossible), so the last recipe
-        started in this run takes a failure (only if it belongs to the current
-        screen) and a stuck policy gets deactivated.
-        """
-        last = self._last_recipe
-        if (
-            penalise
-            and last is not None
-            and ctx is not None
-            and last[1] == ctx.screen_id
-            and last[0] not in self._failed_now  # already failed by this call
-        ):
-            self._fail_policy(last[0])
-        action = Action(
-            type=status,
-            source=source,
-            screen_id=ctx.screen_id if ctx else None,
-            reason=reason,
-        )
-        self._emit(action, ctx)
-        self._close(status)
-        return action
-
-    def _close(self, status: Literal["done", "aborted", "failed"]) -> None:
-        """End the run; done/aborted confirm the executed policies, failed nothing."""
-        self.status = status
-        self._recipe = None
-        if status in ("done", "aborted"):
-            self._store.confirm_policies(self._ledger.policy_ids())
-        last_goal = self._ledger.last_goal_policy()
-        if status == "done" and last_goal is not None:
-            self._store.mark_completes_goal(last_goal)
-        self._store.set_run_status(self.id, status)
-
     # ---- misc ------------------------------------------------------------------------
-
-    def _fail_policy(self, policy_id: int | None) -> None:
-        """Count a failure; too many in a row deactivate the policy. None (a
-        serve-only recipe): nothing stored, nothing to count."""
-        if policy_id is None:
-            return
-        self._failed_now.add(policy_id)
-        self._store.record_policy_failure(
-            policy_id, self._config.max_consecutive_failures
-        )
 
     def _check_open(self) -> None:
         if self.status != "running":

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import logging
 import time
 from collections.abc import Iterable
 from dataclasses import dataclass
@@ -15,18 +16,20 @@ from adb_atlas.ai.schema import (
 )
 from adb_atlas.contract import Action, VariableValue
 from adb_atlas.engine import ai_log, serve
-from adb_atlas.engine.instance import (
-    clean,
+from adb_atlas.engine.state import Ledger, ObsContext, Recipe, Resume
+from adb_atlas.instance import (
+    InstanceNode,
+    NodeLike,
     instance_error,
-    instance_shown,
     invalid_templates,
 )
-from adb_atlas.engine.state import Ledger, ObsContext, Recipe, Resume
-from adb_atlas.knowledge.store import AtlasStore, ScreenRecord
+from adb_atlas.knowledge.store import AtlasStore, PolicyRecord, ScreenRecord
 from adb_atlas.recipe import RecipeStep
 
 if TYPE_CHECKING:
     from adb_atlas.atlas import AtlasConfig
+
+log = logging.getLogger(__name__)
 
 HISTORY_SIZE = 10
 EXTEND_HINT = "recipe finished, screen unchanged — what next?"
@@ -66,14 +69,26 @@ class Discovery:
     _expecting: bool
     _expected_terminal: int | None
     _expected_policy: int | None
-    _expected_instance: tuple[str, ...]
+    _expected_instance: tuple[InstanceNode, ...]
     _failed_pairs: set[tuple[int, int]]
+    _suspended: Recipe | None
+    _entity_vars: tuple[str, ...]
     _touched: set[int]
     _steps: int
     id: str
     _ai_lines: list[str]
 
-    if TYPE_CHECKING:  # provided by the Queries mixin
+    if TYPE_CHECKING:  # provided by the Queries / Instances mixins and Run
+
+        def _redact(self, text: str) -> str: ...
+        def _instance_ok(self, nodes: Iterable[NodeLike], ctx: ObsContext) -> bool: ...
+        def _goal_instance(
+            self,
+            ctx: ObsContext,
+            known: Iterable[NodeLike],
+            resp: NavigatorResponse,
+            steps: Iterable[RecipeStep],
+        ) -> list[InstanceNode]: ...
 
         def _apps_for_ai(self) -> tuple[list[str] | None, int]: ...
         def _missing_package(self, steps: Any) -> str | None: ...
@@ -90,8 +105,9 @@ class Discovery:
                 ctx.fp,
                 ctx.obs.package,
                 ctx.obs.activity,
-                name=resp.screen_name,
-                description=resp.screen_description,
+                # an AI may echo a secret it read on the screenshot
+                name=self._redact(resp.screen_name),
+                description=self._redact(resp.screen_description),
                 is_obstacle=resp.is_obstacle,
                 thumbnail=serve.thumbnail(ctx.obs.screenshot),
                 elements=serve.elements(ctx.root, self._variables),
@@ -111,6 +127,11 @@ class Discovery:
         for _ in range(2):
             req = self._request(ctx, hint, apps, answer)
             step_idx, started = self._steps, time.monotonic()
+            if hasattr(self._nav, "last_call"):  # never log a previous call's trace
+                try:
+                    self._nav.last_call = None  # type: ignore[attr-defined]
+                except AttributeError:
+                    pass
             try:
                 resp = self._nav.decide(req)
             except NavigatorError as exc:
@@ -131,7 +152,7 @@ class Discovery:
         self, ctx: ObsContext, resp: NavigatorResponse, base: str | None, resume: Resume
     ) -> Consulted | _Retry:
         """Act on one AI answer, or say why it must be asked again."""
-        bad = invalid_templates(resp.screen_instance, set(self._variables))
+        bad = invalid_templates(resp.instance_templates(), set(self._variables))
         if bad:  # screen_instance must name the run's variables only
             error = instance_error(bad)
             return _Retry(
@@ -188,15 +209,19 @@ class Discovery:
             latency_ms=int((time.monotonic() - started) * 1000),
             redact=serve.secret_redactor(self._variables),
         )
-        self._store.add_ai_call(self.id, **row)
+        try:  # best-effort: the log never changes a run's outcome
+            self._store.add_ai_call(self.id, **row)
+        except Exception as exc:  # noqa: BLE001
+            log.warning("ai_calls write failed: %s", type(exc).__name__)
         self._ai_lines.append(ai_log.summary_line(row))
 
     def _verify_goal(self, ctx: ObsContext, hint: str | None, looping: bool) -> Action:
         """A goal-completing recipe ended: Atlas, not the caller, decides done.
 
         A policy has ONE terminal screen, matched by screen id only (local state
-        ignored): known limitation. Terminal screen → done without AI, if the
-        policy is instance-specific only when its instance is shown. Elsewhere a
+        ignored): known limitation. Terminal screen → done without AI; an
+        instance-specific recipe that did not check its instance before each
+        step (repaired by the AI) also needs that instance shown there. Elsewhere a
         global obstacle policy may replay (closing a popup is harmless), but never
         a goal policy, which could repeat the action (re-send): the AI checks.
         """
@@ -204,7 +229,7 @@ class Discovery:
         if (
             terminal is not None
             and ctx.screen_id == terminal
-            and self._instance_verified(ctx, self._expected_instance)
+            and self._instance_ok(self._expected_instance, ctx)
         ):
             self._expecting = False
             return self._terminal("done", "atlas", "goal completed", ctx)
@@ -225,19 +250,22 @@ class Discovery:
         if resume.mode == "extend":
             assert resume.recipe is not None
             return self._extend(ctx, resume.recipe)
-        return self._ask(ctx, resume.hint)
+        return self._ask(ctx, resume.hint, serve_only=resume.serve_only)
 
-    def _ask(self, ctx: ObsContext, hint: str | None) -> Action:
-        out = self._consult(ctx, hint, Resume("ask", ctx.ident, hint))
+    def _ask(
+        self, ctx: ObsContext, hint: str | None, *, serve_only: bool = False
+    ) -> Action:
+        """Consult the AI on this screen. `serve_only`: its answer is served for
+        this visit and never stored (R1: a screen whose recipe was already
+        executed in this run never gets its first-visit recipe overwritten)."""
+        resume = Resume("ask", ctx.ident, hint, serve_only=serve_only)
+        out = self._consult(ctx, hint, resume)
         if isinstance(out, Action):
             return out
         resp, steps, nodes = out
         screen = self._known_screen(ctx, resp)
-        self._start_ai_recipe(ctx, screen.id, resp, steps)
+        self._start_ai_recipe(ctx, screen.id, resp, steps, serve_only=serve_only)
         return self._serve(ctx, nodes)
-
-    def _instance_verified(self, ctx: ObsContext, templates: Iterable[str]) -> bool:
-        return instance_shown(templates, self._variables, ctx.root)
 
     def _start_ai_recipe(
         self,
@@ -245,33 +273,37 @@ class Discovery:
         screen_id: int,
         resp: NavigatorResponse,
         steps: list[RecipeStep],
+        *,
+        serve_only: bool = False,
     ) -> None:
         """Store the AI's recipe as the screen's policy and start serving it.
 
-        Persist rule for instance-specific screens (task 15): a goal answer is
-        stored only if the instance of the existing goal policy AND of the answer
-        (`screen_instance`) are shown. Otherwise (e.g. the app reopened another
-        contact's conversation and the AI answers "back") it is served for this
-        visit only, never stored over the policy.
+        Persist rule for instance-specific screens (tasks 15/16): the stored
+        instance is the union of the existing goal policy's, the answer's and the
+        automatic detection's (never losing a protection); a goal answer is
+        stored only if that whole instance is shown. Otherwise (e.g. the app
+        reopened another contact's conversation and the AI answers "back") it is
+        served for this visit only, never stored over the policy. `serve_only`
+        (R1): never stored either.
         """
         scope = "global" if resp.is_obstacle else "goal"
         # completes_goal is learned only once the resulting screen proves it
         claims = resp.goal_reached and scope == "goal"  # obstacles never complete
-        templates = clean(resp.screen_instance) if scope == "goal" else []
-        existing = (
-            self._store.get_policy(self.goal, screen_id, scope="goal")
-            if scope == "goal"
-            else None
-        )
-        known = list(existing.instance_templates) if existing is not None else []
+        existing: PolicyRecord | None = None
+        nodes: list[InstanceNode] = []
+        if scope == "goal":
+            self._suspended = None  # another goal recipe starts
+            existing = self._store.get_policy(self.goal, screen_id, scope="goal")
+            known = existing.instance_nodes if existing is not None else ()
+            nodes = self._goal_instance(ctx, known, resp, steps)
         policy_id: int | None = None
-        if self._instance_verified(ctx, [*known, *templates]):
+        if not serve_only and self._instance_ok(nodes, ctx):
             policy = self._store.save_policy(
                 goal=None if resp.is_obstacle else self.goal,
                 screen_id=screen_id,
                 recipe=serve.collapse_swipes(steps),
                 scope=scope,
-                instance_templates=templates,
+                instance_nodes=nodes,
             )
             policy_id = policy.id
             self._failed_pairs.discard((policy.id, screen_id))
@@ -289,7 +321,8 @@ class Discovery:
             "ai",
             scope,
             claims_goal=claims,
-            instance=tuple(templates),
+            instance=tuple(nodes),
+            shadow=existing.id if existing is not None and policy_id is None else None,
         )
         self._last_recipe = (policy_id, screen_id)
 
@@ -321,24 +354,29 @@ class Discovery:
     def _update_ai_recipe(
         self, ctx: ObsContext, recipe: Recipe, resp: NavigatorResponse
     ) -> None:
-        """Store a repaired/extended goal recipe. Its instance templates become the
-        union of the policy's and the answer's (never losing a protection); if that
-        instance is not shown, the rest of the recipe is served only (not stored).
+        """Store a repaired/extended goal recipe. Its instance becomes the union of
+        the recipe's, the answer's and the automatic detection's (never losing a
+        protection); if that instance is not shown, the rest of the recipe is
+        served only (not stored, the stored policy marked served with it).
         """
         recipe.check_instance = False  # the AI just decided on this very screen
         goal = recipe.scope == "goal"  # a global obstacle never has templates
-        templates = clean([*recipe.instance, *resp.screen_instance]) if goal else []
-        recipe.instance = tuple(templates)
+        nodes = (
+            self._goal_instance(ctx, recipe.instance, resp, recipe.steps)
+            if goal
+            else []
+        )
+        recipe.instance = tuple(nodes)
         if recipe.policy_id is None:  # already serve-only
             return
-        if not self._instance_verified(ctx, templates):
-            recipe.policy_id = None
+        if not self._instance_ok(nodes, ctx):
+            recipe.shadow, recipe.policy_id = recipe.policy_id, None
             return
         self._touched.add(recipe.policy_id)
         self._store.update_policy_recipe(
             recipe.policy_id,
             serve.collapse_swipes(recipe.steps),
-            instance_templates=templates if goal else None,
+            instance_nodes=nodes if goal else None,
         )
 
     def _extend(self, ctx: ObsContext, recipe: Recipe) -> Action:
@@ -379,4 +417,5 @@ class Discovery:
             installed_apps=apps[0],
             installed_apps_omitted=apps[1],
             query_result=answer,
+            entity_vars=list(self._entity_vars),
         )

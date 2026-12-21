@@ -123,12 +123,23 @@ def run(
     app_package: Annotated[
         str | None, typer.Option("--app", help="Package to launch first")
     ] = None,
+    entity: Annotated[
+        list[str] | None,
+        typer.Option(
+            "--entity",
+            help="Variable identifying an entity (contact, user, profile...); "
+            "repeatable",
+        ),
+    ] = None,
 ) -> None:
     """Drive the phone until Atlas says the goal is reached."""
     variables = parse_vars(var or [], secret or [])
     atlas = make_atlas(max_steps)
     driver = make_driver(device)
-    run_ = atlas.start_run(device, goal, variables)
+    try:
+        run_ = atlas.start_run(device, goal, variables, entity_vars=entity or [])
+    except ValueError as exc:
+        raise typer.BadParameter(str(exc), param_hint="--entity") from None
     launch = (
         Action(type="launch_app", package=app_package, source="atlas")
         if app_package

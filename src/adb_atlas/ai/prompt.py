@@ -35,14 +35,19 @@ or already accomplished on this screen. If the goal cannot be achieved, set \
 "impossible_reason".
 - "screen_name" and "screen_description" describe the screen itself, independent of \
 the goal and of variable content (a short, stable name).
-- "screen_instance" lists the templates of the goal variables this screen is \
-specific to: the screen shows ONE instance of a variable (a chat with a person: \
-["{{contact}}"]; a profile page: ["{{profile}}"]; an email thread, a product page, a \
-document...) and acting on it with another value would hit the wrong one. Leave it \
-empty ([]) for generic screens (a list, a menu, a settings page, a popup). Use only \
-templates of the variables listed below, one per entry, never values. Before acting on \
-a specific screen, check it shows the right instance; if not, go to the right one \
-(e.g. back, search).
+- "screen_instance" lists the goal variables this screen is specific to: the screen \
+shows ONE instance of a variable (a chat with a person: {{contact}}; a profile page: \
+{{profile}}; an email thread, a product page, a document...) and acting on it with \
+another value would hit the wrong one. Each entry is {{"template": "{{contact}}", \
+"element_index": N}} where N is the non-editable element that shows the instance \
+(the conversation header, the profile name, the thread title; never a text field, \
+never a message of the history). Leave it empty ([]) for generic screens (a list, a \
+menu, a settings page, a popup). Use only templates of the variables listed below, \
+one per entry, never values. Before acting on a specific screen, check it shows the \
+right instance; if not, go to the right one (e.g. back, search).
+- When "Entity variables" are listed, they identify an entity (contact, user, \
+profile...): screens showing one specific entity of those variables (chat, profile, \
+thread...) MUST be declared in "screen_instance" with the element that shows it.
 - Take the current state into account: skip fields already filled with the right value, \
 and do not redo an action already listed in History. "goal_reached": true with an empty \
 "actions" list is valid when the goal is already achieved on this screen.
@@ -81,6 +86,8 @@ def _user_text(req: NavigatorRequest) -> str:
         lines.append(
             f"- {v.name} ({v.kind})" + (f": {v.value}" if v.value is not None else "")
         )
+    if req.entity_vars:
+        lines.append(f"Entity variables: {', '.join(req.entity_vars)}")
     lines += ["", f"Previous screen: {req.previous_screen or '(none)'}", "", "History:"]
     lines += [f"- {h}" for h in req.history] or ["(none)"]
     if req.hint:

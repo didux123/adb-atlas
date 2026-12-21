@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import io
+import json
 import os
 import re
 from collections.abc import Callable, Mapping
@@ -82,28 +83,41 @@ def masked_action(
     action: Action, step: RecipeStep | None, variables: Mapping[str, VariableValue]
 ) -> dict[str, Any]:
     """JSON of an action for `run_steps`: typed text hidden when it holds a secret,
-    local file path reduced to its name (as in `runs.variables`)."""
+    local file path reduced to its name (as in `runs.variables`), secret values
+    an AI may echo (reason, impossible reason, error text) masked."""
     data = action.model_dump(mode="json")
     if data.get("file_path"):
         data["file_path"] = os.path.basename(data["file_path"])
     if step is not None and references_secret(step.text_template, variables):
         data["text"] = MASK
+    redact = secret_redactor(variables)
+    if redact is not None:
+        if data.get("reason"):
+            data["reason"] = redact(data["reason"])
+        missing = data.get("missing")
+        if missing and missing.get("description"):
+            missing["description"] = redact(missing["description"])
     return data
 
 
 def secret_redactor(
     variables: Mapping[str, VariableValue],
 ) -> Callable[[str], str] | None:
-    """Replace Secret values (whole token, case-insensitive, len >= 2) by `***`.
+    """Replace Secret values (whole token, case-insensitive, len >= 2) by `***`,
+    also in their JSON-escaped forms (a raw LLM answer, a JSON dump).
 
-    Applied to on-screen text/description values only. Known limitation: the
-    screenshot pixels may still show a typed secret.
+    Known limitation: the screenshot pixels may still show a typed secret.
     """
-    values = sorted(
-        {v.reveal() for v in variables.values() if isinstance(v, Secret)},
-        key=len,
-        reverse=True,
-    )
+    forms: set[str] = set()
+    for v in variables.values():
+        if isinstance(v, Secret):
+            raw = v.reveal()
+            forms |= {
+                raw,
+                json.dumps(raw)[1:-1],
+                json.dumps(raw, ensure_ascii=False)[1:-1],
+            }
+    values = sorted(forms, key=len, reverse=True)
     values = [v for v in values if len(v) >= 2]
     if not values:
         return None

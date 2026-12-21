@@ -45,6 +45,7 @@ def request_summary(req: NavigatorRequest) -> dict[str, Any]:
         "installed_apps_omitted": req.installed_apps_omitted,
         "query_result": req.query_result,
         "has_screenshot": req.screenshot is not None,
+        "entity_vars": list(req.entity_vars),
     }
 
 
@@ -63,10 +64,14 @@ def ai_call_row(
     """Fields of an ai_calls row: redacted first, then truncated (a cut never
     splits a secret out of the redactor's reach)."""
 
+    def clean(value: str) -> str:  # PostgreSQL text/JSONB reject NUL
+        value = value.replace("\x00", "")
+        return redact(value) if redact else value
+
     def text(value: str | None, limit: int) -> str | None:
         if value is None:
             return None
-        return truncate(redact(value) if redact else value, limit)
+        return truncate(clean(value), limit)
 
     name = text(trace.model if trace is not None and trace.model else model, 255)
     attempts = [
@@ -81,9 +86,9 @@ def ai_call_row(
         "step_idx": step_idx,
         "model": name[:255] if name else None,
         "hint": text(req.hint, ERROR_LIMIT),
-        "request": redact_json(request_summary(req), redact),
+        "request": redact_json(request_summary(req), clean),
         "attempts": attempts,
-        "response": redact_json(resp.model_dump(mode="json"), redact) if resp else None,
+        "response": redact_json(resp.model_dump(mode="json"), clean) if resp else None,
         "outcome": outcome,
         "error": text(error, ERROR_LIMIT),
         "total_latency_ms": latency_ms,

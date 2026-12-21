@@ -114,3 +114,54 @@ def test_sqlite_0005_backfills_and_downgrades_instance_templates(tmp_path):
     engine.dispose()
     assert "instance_templates" not in cols
     assert "uq_policies_active" in indexes
+
+
+def test_sqlite_0006_adds_and_drops_instance_nodes(tmp_path):
+    url = _url(tmp_path)
+    cfg = _cfg(url)
+    command.upgrade(cfg, "0005")
+    engine = create_engine(url)
+    with engine.begin() as conn:
+        conn.execute(
+            text(
+                "INSERT INTO apps (package, app_versions, first_seen, "
+                "last_seen) VALUES ('p', '[]', '2026-01-01', '2026-01-01')"
+            )
+        )
+        conn.execute(
+            text(
+                "INSERT INTO screens (id, package, name, description, is_obstacle, "
+                "elements, locales, app_versions, first_seen, last_seen, hits) VALUES "
+                "(1, 'p', 'n', '', 0, '[]', '[]', '[]', '2026-01-01', '2026-01-01', 0)"
+            )
+        )
+        conn.execute(
+            text(
+                "INSERT INTO policies (id, scope, goal, screen_id, recipe, completes_goal,"
+                " source, success, failure, consecutive_failures, active, created_at, "
+                "updated_at, instance_templates) VALUES (1, 'goal', 'G', 1, '[]', 0, "
+                "'ai', 0, 0, 0, 1, '2026-01-01', '2026-01-01', '[\"{contact}\"]')"
+            )
+        )
+    command.upgrade(cfg, "head")
+    with engine.connect() as conn:
+        value = conn.execute(
+            text("SELECT instance_nodes FROM policies WHERE id=1")
+        ).scalar_one()
+    assert value == "[]"
+    from adb_atlas.knowledge.store import AtlasStore
+
+    legacy = AtlasStore(url).get_policy("G", 1)
+    assert legacy.instance_templates == ("{contact}",)  # never loses the template
+    assert [n.template for n in legacy.instance_nodes] == ["{contact}"]
+    command.downgrade(cfg, "0005")
+    cols = {c["name"] for c in inspect(engine).get_columns("policies")}
+    with engine.connect() as conn:
+        indexes = set(
+            conn.execute(
+                text("SELECT name FROM sqlite_master WHERE tbl_name='policies'")
+            ).scalars()
+        )
+    engine.dispose()
+    assert "instance_nodes" not in cols and "instance_templates" in cols
+    assert "uq_policies_active" in indexes

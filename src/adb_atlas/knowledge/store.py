@@ -29,6 +29,7 @@ from sqlalchemy.orm import Session, sessionmaker
 from sqlalchemy.pool import StaticPool
 
 from adb_atlas.contract import DeviceInfo
+from adb_atlas.instance import InstanceNode, NodeLike, merge_nodes, templates_of
 from adb_atlas.knowledge.models import (
     AiCall,
     App,
@@ -66,7 +67,7 @@ class SideEffectSteps:
     final: frozenset[tuple[int, str]] = frozenset()  # (screen, step signature)
     submits: frozenset[tuple[int, str]] = frozenset()  # tap after a type_text
     terminals: frozenset[int] = frozenset()  # screens proving a goal reached
-    # recipe and terminal screens of goal policies specific to a variable instance
+    # recipe screens of goal policies specific to a variable instance
     instance_screens: frozenset[int] = frozenset()
 
 
@@ -85,6 +86,8 @@ class PolicyRecord:
     terminal_screen_id: int | None = None
     # goal variables the screen is specific to; () = generic (task 15)
     instance_templates: tuple[str, ...] = ()
+    # the node showing each of them (selector None: whole-screen rule, task 16)
+    instance_nodes: tuple[InstanceNode, ...] = ()
 
 
 def upgrade(db_url: str) -> None:
@@ -108,7 +111,22 @@ def _screen_record(row: Screen) -> ScreenRecord:
     )
 
 
+def _instance_nodes(row: Policy) -> list[InstanceNode]:
+    """Stored nodes; a template without node (older row) is never dropped."""
+    nodes = [InstanceNode.model_validate(n) for n in row.instance_nodes or ()]
+    return merge_nodes(row.instance_templates or (), nodes)
+
+
+def _instance_columns(nodes: Iterable[NodeLike]) -> dict[str, Any]:
+    merged = merge_nodes(nodes)
+    return {
+        "instance_nodes": [n.model_dump(mode="json") for n in merged],
+        "instance_templates": templates_of(merged),
+    }
+
+
 def _policy_record(row: Policy) -> PolicyRecord:
+    nodes = _instance_nodes(row)
     return PolicyRecord(
         id=row.id,
         scope=row.scope,
@@ -121,7 +139,8 @@ def _policy_record(row: Policy) -> PolicyRecord:
         consecutive_failures=row.consecutive_failures,
         active=row.active,
         terminal_screen_id=row.terminal_screen_id,
-        instance_templates=tuple(row.instance_templates or ()),
+        instance_templates=tuple(templates_of(nodes)),
+        instance_nodes=tuple(nodes),
     )
 
 
@@ -412,9 +431,10 @@ class AtlasStore:
         completes_goal: bool = False,
         source: str = "ai",
         instance_templates: Iterable[str] = (),
+        instance_nodes: Iterable[NodeLike] = (),
     ) -> PolicyRecord:
-        """New active policy (replaces the same key). A global obstacle never has
-        instance templates: they are ignored for scope='global'."""
+        """New active policy (replaces the same key). Instance templates/nodes are
+        merged (the union); a global obstacle never has any (ignored)."""
         if scope == "goal":
             if not goal:
                 raise ValueError("scope='goal' requires a non-empty goal")
@@ -444,7 +464,9 @@ class AtlasStore:
                 recipe=[step.model_dump(mode="json") for step in recipe],
                 completes_goal=completes_goal,
                 source=source,
-                instance_templates=list(instance_templates) if scope == "goal" else [],
+                **_instance_columns(
+                    [*instance_templates, *instance_nodes] if scope == "goal" else []
+                ),
             )
             session.add(row)
             session.flush()
@@ -541,18 +563,23 @@ class AtlasStore:
         recipe: list[RecipeStep],
         *,
         instance_templates: Iterable[str] | None = None,
+        instance_nodes: Iterable[NodeLike] | None = None,
     ) -> None:
-        """New recipe; `instance_templates` replaces the templates when given
-        (goal policies only: a global obstacle keeps [])."""
+        """New recipe; `instance_nodes` (or bare `instance_templates`) replace the
+        instance when given (goal policies only: a global obstacle keeps [])."""
         values: dict[str, Any] = {
             "recipe": [s.model_dump(mode="json") for s in recipe],
             "updated_at": utcnow(),
         }
         with self._sessions.begin() as session:
-            if instance_templates is not None:
+            if instance_templates is not None or instance_nodes is not None:
                 scope = self._policy(session, policy_id).scope
                 if scope == "goal":
-                    values["instance_templates"] = list(instance_templates)
+                    values.update(
+                        _instance_columns(
+                            [*(instance_templates or ()), *(instance_nodes or ())]
+                        )
+                    )
             session.execute(
                 update(Policy).where(Policy.id == policy_id).values(**values)
             )
@@ -813,7 +840,8 @@ class AtlasStore:
     def goal_side_effect_steps(self, package: str) -> SideEffectSteps:
         """Read-only: steps of goal policies (active or not) on the app's screens
         that complete a goal or submit a form, every goal terminal screen, and the
-        recipe/terminal screens of policies with instance templates."""
+        recipe screens of policies with instance templates (their terminal screens
+        stay reachable: e.g. the app's home list after a send)."""
         final: set[tuple[int, str]] = set()
         submits: set[tuple[int, str]] = set()
         terminals: set[int] = set()
@@ -827,10 +855,8 @@ class AtlasStore:
             for row in rows:
                 if row.terminal_screen_id is not None:
                     terminals.add(row.terminal_screen_id)
-                if row.instance_templates:
+                if row.instance_templates or row.instance_nodes:
                     instance.add(row.screen_id)
-                    if row.terminal_screen_id is not None:
-                        instance.add(row.terminal_screen_id)
                 try:
                     steps = [RecipeStep.model_validate(s) for s in row.recipe]
                 except ValueError:
@@ -892,7 +918,10 @@ class AtlasStore:
                         "recipe": p.recipe,
                         "completes_goal": p.completes_goal,
                         "terminal_screen_id": p.terminal_screen_id,
-                        "instance_templates": list(p.instance_templates or []),
+                        "instance_templates": templates_of(_instance_nodes(p)),
+                        "instance_nodes": [
+                            n.model_dump(mode="json") for n in _instance_nodes(p)
+                        ],
                         "source": p.source,
                         "success": p.success,
                         "failure": p.failure,

@@ -6,7 +6,6 @@ from helpers import ai_tap, ai_type, idx_of, obs, obs_xml, read_fixture, resp
 
 from adb_atlas import Outcome, Secret
 from adb_atlas.ai.schema import AiAction
-from adb_atlas.engine.discover import GOAL_CHECK_HINT
 from adb_atlas.testing import FakeNavigator
 
 GOAL = "Envoyer {message} à {contact}"
@@ -229,23 +228,45 @@ def _replay_to_list(atlas, contact):
     return run, run.next_step(obs(LIST))
 
 
-def test_terminal_fast_path_needs_the_instance_shown(atlas_factory):
+def test_terminal_fast_path_after_a_checked_replay(atlas_factory):
+    """A replayed instance recipe checked its instance before each step (header
+    shows the contact): its terminal screen proves the goal without AI, even
+    when the contact is not visible there (task 16)."""
     nav = FakeNavigator(
-        [
-            conversation(goal_reached=True),
-            resp("Liste", goal_reached=True),
-            resp("Liste", goal_reached=True),
-        ]
+        [conversation(goal_reached=True), resp("Liste", goal_reached=True)]
     )
     atlas = atlas_factory(nav)
     _learn_terminal(atlas)
-    # Julien is on the list: done without AI
-    _, done = _replay_to_list(atlas, "Julien")
-    assert (done.type, done.source) == ("done", "atlas") and len(nav.requests) == 2
-    # Sophie is not on the list: the AI checks the goal
-    _, done = _replay_to_list(atlas, "Sophie")
-    assert (done.type, done.source) == ("done", "ai") and len(nav.requests) == 3
-    assert nav.requests[-1].hint.startswith(GOAL_CHECK_HINT)
+    for contact in ("Julien", "Sophie"):  # on the list or not
+        _, done = _replay_to_list(atlas, contact)
+        assert (done.type, done.source) == ("done", "atlas") and len(nav.requests) == 2
+
+
+def test_expected_instance_on_the_terminal_screen():
+    from adb_atlas.contract import Selector
+    from adb_atlas.engine.run import expected_instance
+    from adb_atlas.engine.state import Recipe
+    from adb_atlas.instance import InstanceNode
+
+    node = InstanceNode(template="{contact}", selector=Selector(resource_id="t"))
+
+    def recipe(terminal, checked):
+        return Recipe(
+            1,
+            5,
+            [],
+            True,
+            "atlas",
+            "goal",
+            terminal=terminal,
+            instance=(node,),
+            check_instance=checked,
+        )
+
+    assert expected_instance(recipe(9, True)) == ()  # checked before each step
+    assert expected_instance(recipe(5, False)) == (node,)  # same screen: the node
+    # another screen: the node designates nothing there, the template stays
+    assert expected_instance(recipe(9, False)) == (InstanceNode(template="{contact}"),)
 
 
 # ---- app-agnostic: a profile page of a non-messaging app ----------------------

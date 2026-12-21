@@ -6,6 +6,7 @@ from dataclasses import dataclass
 from typing import Literal
 
 from adb_atlas.contract import Observation
+from adb_atlas.instance import InstanceNode
 from adb_atlas.knowledge.store import ScreenRecord
 from adb_atlas.recipe import RecipeStep
 from adb_atlas.screen.fingerprint import Fingerprint
@@ -32,9 +33,13 @@ class Recipe:
     scrolls: int = 0  # swipes re-served in this screen visit (scroll-until-visible)
     terminal: int | None = None  # screen proving the goal reached (completes_goal)
     claims_goal: bool = False  # AI said its steps reach the goal: verify, then learn
-    instance: tuple[str, ...] = ()  # goal variables the screen is specific to
+    # goal variables the screen is specific to, with the node showing each
+    instance: tuple[InstanceNode, ...] = ()
     # replayed from the atlas: the instance is checked again before each step
     check_instance: bool = False
+    # serve-only recipe: the stored goal policy of the screen it stands in for,
+    # marked served with it (a cycle never replays that policy blindly)
+    shadow: int | None = None
 
 
 @dataclass
@@ -46,6 +51,7 @@ class Resume:
     ident: str
     hint: str | None
     recipe: Recipe | None = None  # repair / extend: the recipe being worked on
+    serve_only: bool = False  # ask: the answer is served, never stored
 
 
 @dataclass

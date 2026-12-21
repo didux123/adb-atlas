@@ -228,7 +228,7 @@ def test_unknown_screen_instance_variable_triggers_retry(monkeypatch):
     out = LiteLLMNavigator("x").decide(
         make_req(variables=[VariableInfo(name="contact", kind="text", value="Paul")])
     )
-    assert out.screen_instance == ["{contact}"]
+    assert [r.template for r in out.screen_instance] == ["{contact}"]
     assert len(calls) == 2
     assert "{nope}" in calls[1]["messages"][-1]["content"]
 
@@ -244,4 +244,16 @@ def test_screen_instance_may_name_a_secret_or_file(monkeypatch):
             ]
         )
     )
-    assert out.screen_instance == ["{code}", "{photo}"]
+    assert [r.template for r in out.screen_instance] == ["{code}", "{photo}"]
+
+
+def test_screen_instance_with_element_index(monkeypatch):
+    good = response_json(
+        screen_instance=[{"template": "{contact}", "element_index": 3}]
+    )
+    patch(monkeypatch, [good])
+    out = LiteLLMNavigator("x", max_retries=0).decide(
+        make_req(variables=[VariableInfo(name="contact", kind="text", value="Paul")])
+    )
+    (ref,) = out.screen_instance
+    assert (ref.template, ref.element_index) == ("{contact}", 3)

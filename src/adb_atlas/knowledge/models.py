@@ -94,6 +94,9 @@ class Policy(Base):
     # templates of the goal variables the screen is specific to (["{contact}"]):
     # replayed only when that instance is shown; [] = generic, always for globals
     instance_templates: Mapped[list[Any]] = mapped_column(Json, default=list)
+    # [{"template", "selector" | null}]: the node showing each instance (task 16),
+    # selector without text; instance_templates is kept in sync
+    instance_nodes: Mapped[list[Any]] = mapped_column(Json, default=list)
     source: Mapped[str] = mapped_column(String(16), default="ai")
     success: Mapped[int] = mapped_column(Integer, default=0)
     failure: Mapped[int] = mapped_column(Integer, default=0)

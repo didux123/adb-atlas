@@ -32,7 +32,7 @@
   {% if p.completes_goal %}<span class="badge terminal">termine le but</span>{% endif %}
   {% if not p.active %}<span class="badge st-failed">inactive</span>{% endif %}
   <span class="muted">✓ {{ p.success }} · ✗ {{ p.failure }}{% if p.consecutive_failures %} ({{ p.consecutive_failures }} d'affilée){% endif %}</span>
-  {% if p.instance_templates %}<div title="rejouée seulement si cette instance est affichée à l'écran">écran propre à : {% for t in p.instance_templates %}<code>{{ t }}</code>{% if not loop.last %}, {% endif %}{% endfor %}</div>{% endif %}
+  {% if p.instance_templates %}<div title="rejouée seulement si cette instance est affichée à l'écran">écran propre à : {% for n in p.instance_nodes %}<code>{{ n.template }}</code>{% if n.selector %} <span class="muted">(affichée par <code>{{ n.selector.resource_id or n.selector.structural_path }}</code>)</span>{% else %} <span class="muted">(n'importe où hors listes)</span>{% endif %}{% if not loop.last %}, {% endif %}{% endfor %}</div>{% endif %}
   {% if p.terminal_screen_id %}<div>écran terminal : <a href="/screens/{{ p.terminal_screen_id }}">{{ names.get(p.terminal_screen_id) or p.terminal_screen_id }}</a></div>{% endif %}
   <ol>{% for step in p.recipe %}<li><code>{{ step | pretty }}</code></li>{% endfor %}</ol>
 </div>

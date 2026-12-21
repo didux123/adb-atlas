@@ -85,3 +85,30 @@ def test_event_stream_emits_after_ai_call(seeded_store):
         return ev
 
     assert asyncio.run(go()) == {"type": "change"}
+
+
+def test_ai_call_shows_screen_instance(client, seeded_store):
+    run = _first_run(seeded_store)
+    seeded_store.add_ai_call(
+        run["id"],
+        step_idx=None,
+        model="m",
+        hint=None,
+        request={"goal": "G"},
+        attempts=[],
+        response={
+            "screen_name": "Conversation",
+            "actions": [],
+            "goal_reached": False,
+            "screen_instance": [
+                {"template": "{contact}", "element_index": 7},
+                {"template": "{other}", "element_index": None},
+            ],
+        },
+        outcome="ok",
+        error=None,
+        total_latency_ms=3,
+    )
+    r = client.get(f"/runs/{run['id']}")
+    assert "propre à" in r.text
+    assert "{contact} #7" in r.text and "{other}" in r.text

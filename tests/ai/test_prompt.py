@@ -169,3 +169,37 @@ def test_screen_instance_defaults_to_generic():
         }
     )
     assert out.screen_instance == []
+
+
+def test_screen_instance_refs_accept_plain_templates_and_elements():
+    out = NavigatorResponse.model_validate(
+        {
+            "screen_name": "C",
+            "screen_description": "d",
+            "is_obstacle": False,
+            "actions": [],
+            "goal_reached": False,
+            "screen_instance": ["{contact}", {"template": "{p}", "element_index": 4}],
+        }
+    )
+    assert [(r.template, r.element_index) for r in out.screen_instance] == [
+        ("{contact}", None),
+        ("{p}", 4),
+    ]
+
+
+def test_prompt_asks_for_the_element_showing_the_instance():
+    system = build_messages(make_req(), vision=False)[0]["content"]
+    assert "element_index" in system and "header" in system
+
+
+def test_entity_vars_are_announced_to_the_ai():
+    req = make_req().model_copy(update={"entity_vars": ["contact"]})
+    msgs = build_messages(req, vision=False)
+    assert "Entity variables: contact" in msgs[1]["content"]
+    system = msgs[0]["content"]
+    assert "MUST be declared in" in system and "Entity variables" in system
+    # without entity_vars the user text says nothing about them
+    assert (
+        "Entity variables" not in build_messages(make_req(), vision=False)[1]["content"]
+    )

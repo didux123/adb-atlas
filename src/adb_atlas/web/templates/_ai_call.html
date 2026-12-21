@@ -9,6 +9,7 @@
 {% if s.error %}<div><span class="badge st-failed">{{ s.error }}</span></div>{% endif %}
 {% if s.response %}<div>Réponse : <b>{{ s.response.screen_name }}</b>
 {% for a in s.response.actions %}<code>{{ a.type }}{% if a.element_index is not none %} #{{ a.element_index }}{% endif %}</code> {% endfor %}
+{% if s.response.screen_instance %}<span title="écran propre à une instance : rejoué seulement si elle est affichée">propre à : {% for r in s.response.screen_instance %}{% if r is mapping %}<code>{{ r.template }}{% if r.element_index is not none %} #{{ r.element_index }}{% endif %}</code>{% else %}<code>{{ r }}</code>{% endif %} {% endfor %}</span>{% endif %}
 {% if s.response.goal_reached %}<span class="badge st-done">but atteint</span>{% endif %}
 {% if s.response.impossible_reason %}<span class="badge st-failed">{{ s.response.impossible_reason }}</span>{% endif %}</div>{% endif %}
 <details data-id="ai-{{ s.id }}-req"><summary>Requête</summary>

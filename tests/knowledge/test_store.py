@@ -306,3 +306,58 @@ def test_instance_templates_saved_updated_and_shown(store, screen):
     assert g.instance_templates == ()  # a global obstacle never has one
     plain = store.save_policy(goal="H", screen_id=screen.id, recipe=back, scope="goal")
     assert plain.instance_templates == ()
+
+
+def test_instance_nodes_saved_with_selector_and_kept_in_sync(store, screen):
+    from adb_atlas.contract import Selector
+    from adb_atlas.instance import InstanceNode
+
+    back = [RecipeStep(type="back")]
+    header = InstanceNode(
+        template="{contact}", selector=Selector(resource_id="x:id/title")
+    )
+    p = store.save_policy(
+        goal="G",
+        screen_id=screen.id,
+        recipe=back,
+        scope="goal",
+        instance_nodes=[header],
+    )
+    got = store.get_policy("G", screen.id)
+    assert got.instance_nodes == (header,)
+    assert got.instance_templates == ("{contact}",)
+    # update: nodes replace; templates follow
+    other = InstanceNode(template="{p}")
+    store.update_policy_recipe(p.id, back, instance_nodes=[header, other])
+    got = store.get_policy("G", screen.id)
+    assert got.instance_nodes == (header, other)
+    assert got.instance_templates == ("{contact}", "{p}")
+    detail = store.screen_detail(screen.id)["policies"][0]
+    assert detail["instance_templates"] == ["{contact}", "{p}"]
+    assert detail["instance_nodes"][0]["selector"]["resource_id"] == "x:id/title"
+    g = store.save_policy(
+        goal=None,
+        screen_id=screen.id,
+        recipe=back,
+        scope="global",
+        instance_nodes=[header],
+    )
+    assert g.instance_nodes == () and g.instance_templates == ()
+
+
+def test_side_effect_instance_screens_are_recipe_screens_only(store, screen):
+    from adb_atlas.screen.fingerprint import Fingerprint
+
+    fp = Fingerprint("k-term", frozenset({"t"}), False)
+    term = store.upsert_screen(fp, screen.package, ".T", **KW)
+    p = store.save_policy(
+        goal="G",
+        screen_id=screen.id,
+        recipe=[RecipeStep(type="back")],
+        scope="goal",
+        instance_templates=["{contact}"],
+    )
+    store.set_terminal_screen(p.id, term.id)
+    fx = store.goal_side_effect_steps(screen.package)
+    assert fx.instance_screens == frozenset({screen.id})
+    assert term.id in fx.terminals

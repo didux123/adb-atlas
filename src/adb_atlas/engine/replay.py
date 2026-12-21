@@ -2,10 +2,10 @@
 
 Replayed only if proven (more successes than recent failures) or created/updated
 in this run, not failed on this screen in this run, and, for a goal policy, not
-already fully served on this screen in this run (a cycle back to a screen must
-never redo its recipe — e.g. re-send a message) and, when the screen is specific
-to a variable instance (task 15, e.g. a conversation with {contact}), only if that
-instance is shown. Global obstacles stay replayable (closing a popup twice is
+already served on this screen in this run (one executed step is enough: a cycle
+back to a screen must never redo its recipe — e.g. re-send a message) and, when
+the screen is specific to a variable instance (tasks 15/16, e.g. a conversation
+with {contact}), only if that instance is shown. Global obstacles stay replayable (closing a popup twice is
 harmless) unless they need a variable this run lacks.
 """
 
@@ -15,9 +15,11 @@ from typing import TYPE_CHECKING, Any
 
 from adb_atlas.contract import Action, VariableValue
 from adb_atlas.engine import serve
-from adb_atlas.engine.instance import instance_shown, mismatch_hint
 from adb_atlas.engine.state import ObsContext, Recipe
 from adb_atlas.knowledge.store import PolicyRecord
+
+# steps that only move between screens: they never do a goal's effect
+NAVIGATION_TYPES = frozenset({"back", "home", "launch_app", "wait", "swipe", "query"})
 
 
 class Replays:
@@ -30,26 +32,19 @@ class Replays:
     # (goal policy, screen) whose recipe was fully served in this run
     _served_pairs: set[tuple[int, int]]
     _touched: set[int]  # policies created or updated in this run
+    # a goal recipe interrupted by an obstacle, resumed when its screen returns
+    _suspended: Recipe | None
 
     if TYPE_CHECKING:
+
+        def _instance_mismatch(
+            self, policy: PolicyRecord | None, ctx: ObsContext
+        ) -> str | None: ...
 
         def _missing_package(self, steps: Any) -> str | None: ...
         def _serve(
             self, ctx: ObsContext, fresh: serve.Fresh | None = None
         ) -> Action: ...
-
-    def _instance_ok(self, templates: tuple[str, ...], ctx: ObsContext) -> bool:
-        return instance_shown(templates, self._variables, ctx.root)
-
-    def _instance_mismatch(
-        self, policy: PolicyRecord | None, ctx: ObsContext
-    ) -> str | None:
-        """Hint for the AI when a goal policy's instance is not shown, else None."""
-        if policy is None or policy.scope != "goal" or not policy.instance_templates:
-            return None
-        if self._instance_ok(policy.instance_templates, ctx):
-            return None
-        return mismatch_hint(policy.instance_templates)
 
     def _served_here(self, policy: PolicyRecord | None, ctx: ObsContext) -> bool:
         """A goal policy whose recipe was already fully served on this screen."""
@@ -60,9 +55,21 @@ class Replays:
         )
 
     def _mark_served(self, recipe: Recipe) -> None:
-        """Called once a step is served: the last one makes the pair served."""
-        if recipe.scope == "goal" and recipe.pos >= len(recipe.steps):
+        """Called once a step is served: a goal recipe is served on its screen as
+        soon as one of its steps was (R2: never restarted at step 0 in this run).
+        A serve-only recipe that went to its end and did more than navigate
+        (back, home...) marks the stored policy it stands in for (task 16): its
+        steps may have done that policy's effect (a send)."""
+        if recipe.scope != "goal" or recipe.pos < 1:
+            return
+        if recipe.policy_id is not None:
             self._served_pairs.add((recipe.policy_id, recipe.screen_id))
+        if (
+            recipe.shadow is not None
+            and recipe.pos >= len(recipe.steps)
+            and any(step.type not in NAVIGATION_TYPES for step in recipe.steps)
+        ):
+            self._served_pairs.add((recipe.shadow, recipe.screen_id))
 
     def _replayable(self, policy: PolicyRecord | None, ctx: ObsContext) -> bool:
         if policy is None or not policy.recipe:
@@ -85,6 +92,8 @@ class Replays:
     def _replay(self, ctx: ObsContext, policy: PolicyRecord) -> Action:
         assert ctx.screen is not None
         goal = policy.scope == "goal"
+        if goal:  # another goal recipe starts: an interrupted one is over
+            self._suspended = None
         self._recipe = Recipe(
             policy.id,
             ctx.screen.id,
@@ -93,8 +102,8 @@ class Replays:
             "atlas",
             policy.scope,
             terminal=policy.terminal_screen_id,
-            instance=policy.instance_templates if goal else (),
-            check_instance=goal and bool(policy.instance_templates),
+            instance=policy.instance_nodes if goal else (),
+            check_instance=goal and bool(policy.instance_nodes),
         )
         self._last_recipe = (policy.id, ctx.screen.id)
         return self._serve(ctx)

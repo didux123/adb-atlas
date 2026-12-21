@@ -15,7 +15,7 @@ from adb_atlas.ai.schema import (
     NavigatorResponse,
 )
 from adb_atlas.contract import VariableValue
-from adb_atlas.engine.instance import instance_error, invalid_templates
+from adb_atlas.instance import instance_error, invalid_templates
 from adb_atlas.templates import literal_leaks
 
 _FENCE = re.compile(
@@ -133,7 +133,7 @@ class LiteLLMNavigator:
                 "Your text_template contains the literal value of variable(s) "
                 f"{listed}. Use the {{name}} template instead of the value."
             )
-        bad = invalid_templates(out.screen_instance, names)
+        bad = invalid_templates(out.instance_templates(), names)
         if bad:
             return instance_error(bad)
         return out

@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import os
-from collections.abc import Mapping
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
 from datetime import timedelta
 from typing import Any
@@ -72,10 +72,23 @@ class Atlas:
         return cls(AtlasConfig.from_env())
 
     def start_run(
-        self, device_id: str, goal: str, variables: Mapping[str, VariableValue]
+        self,
+        device_id: str,
+        goal: str,
+        variables: Mapping[str, VariableValue],
+        entity_vars: Sequence[str] = (),
     ) -> Run:
+        """Start a run. `entity_vars`: names of the variables that identify an
+        entity (a contact, a user, a profile...): the AI is told that screens
+        showing one specific entity must be declared instance-specific, and they
+        feed the automatic detection. Each must be one of `variables`."""
         if not goal.strip():
             raise ValueError("goal must not be empty")
+        if isinstance(entity_vars, str):
+            entity_vars = [entity_vars]
+        unknown = [name for name in entity_vars if name not in variables]
+        if unknown:
+            raise ValueError(f"entity_vars not in variables: {', '.join(unknown)}")
         navigator = self.navigator  # fails before a run row is created
         self.store.expire_stale_runs(self.config.run_timeout)
         run_id = self.store.create_run(device_id, goal, mask_variables(variables))
@@ -87,6 +100,7 @@ class Atlas:
             config=self.config,
             store=self.store,
             navigator=navigator,
+            entity_vars=entity_vars,
         )
 
     # ---- device profile (spec §5.10) ------------------------------------------------
