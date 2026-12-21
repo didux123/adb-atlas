@@ -108,13 +108,23 @@ while True:
     outcome = mon_outil.execute(action)           # l'appelant exécute l'action
     run.report(outcome)                           # Outcome(ok=True) ou Outcome(ok=False, error="…")
 
-run.finish("done")    # optionnel si Atlas a déjà renvoyé done/failed
+# Ici Atlas a renvoyé `done` ou `failed` : l'exécution est DÉJÀ close, rien d'autre à appeler.
+```
+
+Garde-fou de l'appelant (seul cas où vous appelez `finish` vous-même) :
+
+```python
+action = run.next_step(obs)
+if mon_garde_fou_refuse(action):       # ex. envoi final bloqué
+    run.finish("aborted")              # valide les étapes déjà exécutées
+    break
 ```
 
 Contrat :
 
-- **C'est Atlas qui décide quand le but est atteint.** Il reconnaît l'écran final qu'il a appris (ex. le message apparaît dans la conversation) et renvoie `done`. L'outil appelant n'a pas besoin d'être intelligent : il boucle jusqu'à `done` ou `failed`. Un `done` de l'IA sur un écran inconnu devient l'écran terminal appris pour ce but.
+- **C'est Atlas qui décide quand le but est atteint.** Il reconnaît l'écran final qu'il a appris (ex. le message apparaît dans la conversation) et renvoie `done`. L'outil appelant n'a pas besoin d'être intelligent : il boucle jusqu'à `done` ou `failed`. Un `done` de l'IA sur un écran inconnu devient l'écran terminal appris pour ce but, à condition qu'au moins une étape du but ait été exécutée plus tôt dans l'exécution.
 - `run.finish("aborted")` sert à **votre propre garde-fou** : votre outil s'arrête de lui-même (envoi final bloqué, annulation, Ctrl-C). Les étapes déjà exécutées sont quand même validées comme apprises ; la dernière action proposée mais non exécutée ne l'est pas.
+- Quand Atlas renvoie `done` ou `failed`, **l'exécution est déjà close** : n'appelez pas `finish`. Appeler `finish` avec un *autre* statut après `done`/`failed` lève `RunFinishedError` ; répéter le *même* statut est sans effet.
 - `run.finish("done")` est un forçage facultatif : vous déclarez vous-même le but atteint.
 - Une exécution jamais terminée (crash) expire après `run_timeout` (30 min par défaut) et n'est pas validée.
 - Après `done`/`failed`, `next_step`/`report` lèvent `RunFinishedError`. Répéter `finish` avec le même statut est sans effet.
@@ -182,7 +192,7 @@ screens = atlas.find_screens("com.google.android.apps.messaging", "conversation"
 
 En ligne de commande : `atlas navigate --device SERIAL --home --app PACKAGE` ou `--to ID_ECRAN` (les ids se lisent sur la page web).
 
-Règles de sécurité : seules les arêtes **sans effet de bord** sont suivies. La navigation ne rejoue jamais le dernier tap d'un but, la validation d'un formulaire, ni un tap qui entre dans l'écran final d'un but. Elle peut donc répondre `failed` (« no known path ») plutôt que prendre un risque. Elle n'utilise ni saisie, ni fichier, ni variable manquante.
+Règles de sécurité : seules les arêtes **sans effet de bord** sont suivies. La navigation ne rejoue jamais le dernier tap d'un but, la validation d'un formulaire, ni un tap qui entre dans l'écran final d'un but. Elle peut donc répondre `failed` (« no known path ») plutôt que prendre un risque. Elle n'utilise ni saisie, ni fichier, ni variable manquante. Les recettes d'**obstacles globaux** apprises (fermer une popup) peuvent en revanche être rejouées pendant la navigation.
 
 Exemple d'enchaînement : exécuter un but (`run`), puis `atlas.navigate(device, atlas.home_screen(pkg))` pour revenir à l'accueil de l'app avant le but suivant.
 
@@ -228,4 +238,4 @@ Vue en direct, en lecture seule : arbre des apps, écrans, recettes, exécutions
 - Une politique (recette d'un but) n'a qu'**un seul écran terminal**, reconnu par son seul identifiant d'écran.
 - Si l'écran terminal est aussi l'écran de départ, succès et échec ne se distinguent pas : le garde-fou de l'appelant doit surveiller ce cas.
 - La première connexion `uiautomator2` **installe des APK auxiliaires** sur le téléphone (Redmi 9A / MIUI : accepter l'installation par USB).
-- **La validation sur téléphone réel reste à faire** : suivre [docs/e2e-checklist.md](docs/e2e-checklist.md). Les 279 tests automatiques utilisent des dumps enregistrés et des doublures.
+- **La validation sur téléphone réel reste à faire** : suivre [docs/e2e-checklist.md](docs/e2e-checklist.md). 279 tests passent, 5 sont sautés sans `ATLAS_TEST_PG_URL` (ceux de PostgreSQL). Les tests automatiques utilisent des dumps enregistrés et des doublures.

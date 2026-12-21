@@ -22,7 +22,7 @@ Ouvrir Google Messages sur la liste des conversations.
 - [ ] 1re exécution : `uv run atlas run --device $SERIAL --goal "Envoyer {message} à {contact}" --var contact=… --var message=… --app com.google.android.apps.messaging`. Des étapes `[ai]` apparaissent, le but se termine par `done` (Atlas reconnaît l'écran final, sans intervention). Le message est bien parti.
 - [ ] La page web montre les écrans, la recette et l'exécution.
 - [ ] 2e exécution (même commande) : **uniquement des étapes `[atlas]`**, aucune `[ai]`, jusqu'au dernier tap.
-- [ ] 3e exécution : **Ctrl-C avant l'envoi** (juste avant le tap final). Le CLI affiche `aborted`, code 130 ; l'exécution est `aborted` sur la page web.
+- [ ] 3e exécution avec un **garde-fou explicite** : un petit script (boucle de README, avec `AdbDriver` de `adb_atlas.drivers.adb`) qui, au lieu d'exécuter un `tap` dont la cible (`selector.text`/`content_desc`) correspond au bouton d'envoi, appelle `run.finish("aborted")` et s'arrête. L'exécution est `aborted` sur la page web et le message n'est pas parti. (Repli : Ctrl-C avec le CLI, mais dépendant du timing ; code 130.)
 - [ ] **Garde-fou** : les étapes déjà exécutées de cette exécution interrompue sont **visibles et apprises** sur la page web (écrans/transitions présents), la dernière action non exécutée ne l'est pas.
 
 ## 3. Navigation par le graphe
@@ -48,11 +48,13 @@ Ouvrir Google Messages sur la liste des conversations.
 ## 6. Hygiène des secrets
 
 - [ ] Lancer un but avec `--secret code=VALEUR_SECRETE_UNIQUE` (par ex. un champ à remplir).
-- [ ] Rechercher la valeur dans la base : le résultat doit être **vide** :
+- [ ] Rechercher la valeur dans **toute** la base : le résultat doit être **vide**. `pg_dump` demande les outils client Postgres ; sinon passer par le conteneur :
 
 ```bash
 pg_dump "postgresql://atlas:atlas@localhost:54329/atlas" | grep -c "VALEUR_SECRETE_UNIQUE"
-# ou dans psql : SELECT count(*) FROM runs WHERE variables::text LIKE '%VALEUR_SECRETE_UNIQUE%';
+# sans client local :
+docker compose exec -T db pg_dump -U atlas atlas | grep -c "VALEUR_SECRETE_UNIQUE"
+# contrôle ciblé : SELECT count(*) FROM runs WHERE variables::text LIKE '%VALEUR_SECRETE_UNIQUE%';
 ```
 
   Attendu : `0`. La page web et la sortie du CLI affichent `***`.
