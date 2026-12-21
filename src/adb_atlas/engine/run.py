@@ -89,6 +89,8 @@ class Run(Discovery, Queries):
         self._query_result: dict[str, Any] | None = None
         self._queried = False
         self._resume: Resume | None = None
+        self._visit_queries: list[QueryKind] = []
+        self._query_line: str | None = None
 
     # ---- public API ------------------------------------------------------------------
 
@@ -180,6 +182,8 @@ class Run(Discovery, Queries):
                 self._streak += 1
         else:
             self._streak = 1
+        if ctx.ident != self._ident:  # a new screen visit
+            self._visit_queries = []
         if self._ident is not None and ctx.ident != self._ident:
             self._previous_name = self._name
         fail_hint, self._fail_hint = self._fail_hint, None
@@ -244,11 +248,13 @@ class Run(Discovery, Queries):
         return self._ask(ctx, hint)
 
     def _replayable(self, policy: PolicyRecord | None, ctx: ObsContext) -> bool:
-        """A policy that failed on this screen in this run goes back to the AI."""
+        """A policy that failed on this screen in this run goes back to the AI, as
+        does one launching an app this phone does not have (no penalty)."""
         return (
             policy is not None
             and bool(policy.recipe)
             and (policy.id, ctx.screen_id) not in self._failed_pairs
+            and self._missing_package(policy.recipe) is None
         )
 
     def _replay(self, ctx: ObsContext, policy: PolicyRecord) -> Action:

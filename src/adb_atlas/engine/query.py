@@ -7,6 +7,7 @@ installed_apps / device_info, into the device profile.
 
 from __future__ import annotations
 
+from collections.abc import Iterable
 from typing import TYPE_CHECKING, Any
 
 from adb_atlas.ai.schema import AiAction, NavigatorResponse
@@ -16,6 +17,7 @@ from adb_atlas.devices import (
     device_info_from_data,
     installed_packages,
     query_result,
+    query_summary,
 )
 from adb_atlas.engine.discover import HISTORY_SIZE
 from adb_atlas.engine.state import ObsContext, Resume
@@ -24,6 +26,7 @@ if TYPE_CHECKING:
     from adb_atlas.knowledge.store import AtlasStore, ScreenRecord
 
 NOT_ANSWERED = "not answered by the caller"
+MAX_QUERIES_PER_VISIT = 3
 
 
 class Queries:
@@ -38,6 +41,8 @@ class Queries:
     _query_result: dict[str, Any] | None  # for the next AI request
     _queried: bool  # last action was a query: an unchanged screen is expected
     _resume: Resume | None
+    _visit_queries: list[QueryKind]  # asked on this screen visit (reset on change)
+    _query_line: str | None  # history line of the served query, for its answer
 
     if TYPE_CHECKING:
 
@@ -53,15 +58,23 @@ class Queries:
             return None, 0
         return packages[:MAX_PROMPT_APPS], max(len(packages) - MAX_PROMPT_APPS, 0)
 
-    def _not_installed(self, resp: NavigatorResponse) -> str | None:
-        """First launch_app package missing from a known, non-empty app list."""
-        launches = [a.package for a in resp.actions if a.type == "launch_app"]
+    def _missing_package(self, steps: Iterable[Any]) -> str | None:
+        """First launch_app package of `steps` (AI actions or recipe steps) missing
+        from this phone's known, non-empty app list."""
+        launches = [s.package for s in steps if s.type == "launch_app"]
         if not launches:
             return None
         known = installed_packages(self._store.get_device(self.device_id))
         if not known:
             return None
         return next((pkg for pkg in launches if pkg not in known), None)
+
+    def _query_refused(self, kind: QueryKind | None) -> bool:
+        """Same kind again, or too many, on this screen visit."""
+        return (
+            kind in self._visit_queries
+            or len(self._visit_queries) >= MAX_QUERIES_PER_VISIT
+        )
 
     def _take_query_result(self) -> dict[str, Any] | None:
         result, self._query_result = self._query_result, None
@@ -88,9 +101,21 @@ class Queries:
         self._query, self._query_row = query.query, self._last_row
         self._queried = True
         self._resume = resume
-        self._history.append(f"{screen.name}: query {query.query}")
+        self._visit_queries.append(query.query)
+        self._query_line = f"{screen.name}: query {query.query}"
+        self._history.append(self._query_line)
         self._history = self._history[-HISTORY_SIZE:]
         return action
+
+    def _note_answer(self, summary: str) -> None:
+        """Append the short answer to the query's history line."""
+        line, self._query_line = self._query_line, None
+        if line is None:
+            return
+        for i in range(len(self._history) - 1, -1, -1):
+            if self._history[i] == line:
+                self._history[i] = f"{line} → {summary}"
+                return
 
     def _answer_query(self, outcome: Outcome) -> bool:
         """report() of a served query: True if handled here."""
@@ -106,15 +131,18 @@ class Queries:
         if not outcome.ok:  # the AI is told; no policy is involved
             error = outcome.error or "unknown error"
             self._query_result = query_result(kind, None, error=error)
+            self._note_answer(query_summary(kind, None, error=error))
             return True
         info = device_info_from_data(kind, outcome.data)
         if info is not None:
             self._store.upsert_device(self.device_id, info)
         self._query_result = query_result(kind, outcome.data)
+        self._note_answer(query_summary(kind, outcome.data))
         return True
 
     def _settle_query(self) -> None:
         """next_step() without report() after a query: the AI hears it failed."""
         if self._query is not None:
             self._query_result = query_result(self._query, None, error=NOT_ANSWERED)
+            self._note_answer(query_summary(self._query, None, error=NOT_ANSWERED))
             self._query = None

@@ -49,8 +49,8 @@ current_app or device_info); back / home / wait: nothing.
 - swipe "direction" is the direction the FINGER moves: "up" scrolls content to reveal items further down a list/feed; "down" reveals items above (back to top / pull to refresh); "left"/"right" move horizontal pagers and carousels.
 - Use "field_role" to say what a field is for (e.g. recipient, message body).
 - If the target app is not in the foreground, use `launch_app` with a package from \
-Installed apps; never search the home screen/app drawer for an app icon. A package \
-that is not in Installed apps is refused.
+Installed apps; never search the home screen/app drawer for an app icon; a package \
+not installed on the phone is refused.
 - "query" asks the phone one question from a closed list: "installed_apps", \
 "current_app" (package and activity in the foreground) or "device_info". The answer \
 comes back as "Query result" in the next request. A query must be the only action of \

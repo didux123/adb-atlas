@@ -191,3 +191,38 @@ def test_sqlite_downgrade_0003_drops_devices(tmp_path):
     assert "devices" not in inspect(engine).get_table_names()
     engine.dispose()
     command.upgrade(cfg, "head")
+
+
+def test_oversized_strings_are_truncated_not_raised(store):
+    store.upsert_device(
+        "d1", info(model="M" * 400, locale="l" * 100, android_version="9" * 100)
+    )
+    d = store.get_device("d1")
+    assert len(d["model"]) == 255 and len(d["locale"]) == 64
+    assert len(d["android_version"]) == 64
+
+
+def test_third_party_apps_listed_first():
+    apps = [
+        {"package": "android.sys", "system": True},
+        {"package": "com.z.user", "system": False},
+        {"package": "com.a.unknown"},
+    ]
+    assert installed_packages({"apps": apps}) == [
+        "com.a.unknown",
+        "com.z.user",
+        "android.sys",
+    ]
+
+
+def test_system_flag_kept_by_the_store(store):
+    store.upsert_device(
+        "d1",
+        info(
+            apps=[AppInfo(package="b", system=True), AppInfo(package="a", system=False)]
+        ),
+    )
+    assert store.get_device("d1")["apps"] == [
+        {"package": "a", "version": None, "system": False},
+        {"package": "b", "version": None, "system": True},
+    ]

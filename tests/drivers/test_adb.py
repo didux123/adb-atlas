@@ -297,3 +297,17 @@ def test_execute_query_current_app_and_device_info():
 def test_execute_query_without_kind_fails(fake_device):
     out = driver(fake_device).execute(Action(type="query", source="ai"))
     assert not out.ok
+
+
+def test_pm_fallback_lists_third_party_apps_first():
+    out = dict(PROPS)
+    out["pm list packages -3"] = "package:com.user\n"
+    out["pm list packages"] = (
+        "package:android\npackage:com.user\npackage:com.android.x\n"
+    )
+    info = driver(FakeDevice(shell_out=out)).device_info()
+    assert [(a.package, a.system) for a in info.apps] == [
+        ("com.user", False),
+        ("android", True),
+        ("com.android.x", True),
+    ]

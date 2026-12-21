@@ -21,6 +21,7 @@ if TYPE_CHECKING:
 
 HISTORY_SIZE = 10
 EXTEND_HINT = "recipe finished, screen unchanged — what next?"
+QUERY_LIMIT_HINT = "query limit reached / already answered — see history, act now"
 GOAL_CHECK_HINT = "the steps meant to reach the goal were executed — is it reached?"
 
 
@@ -47,7 +48,8 @@ class Discovery:
     if TYPE_CHECKING:  # provided by the Queries mixin
 
         def _apps_for_ai(self) -> tuple[list[str] | None, int]: ...
-        def _not_installed(self, resp: NavigatorResponse) -> str | None: ...
+        def _missing_package(self, steps: Any) -> str | None: ...
+        def _query_refused(self, kind: Any) -> bool: ...
         def _take_query_result(self) -> dict[str, Any] | None: ...
         def _serve_query(
             self, ctx: ObsContext, resp: NavigatorResponse, query: Any, resume: Resume
@@ -101,8 +103,12 @@ class Discovery:
                 return self._terminal("done", "ai", "goal reached", ctx)
             query = next((a for a in resp.actions if a.type == "query"), None)
             if query is not None:  # information, never learned: only the query
-                return self._serve_query(ctx, resp, query, resume)
-            missing = self._not_installed(resp)
+                if not self._query_refused(query.query):
+                    return self._serve_query(ctx, resp, query, resume)
+                hint = QUERY_LIMIT_HINT  # repeat or too many: an invalid answer
+                failure = "query limit reached"
+                continue
+            missing = self._missing_package(resp.actions)
             if missing is not None:
                 hint = f"package not installed: {missing}"
                 failure = hint

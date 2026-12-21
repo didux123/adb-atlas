@@ -31,6 +31,7 @@ VariableValue = str | File | Secret
 class AppInfo(BaseModel):
     package: str
     version: str | None = None
+    system: bool | None = None  # None = unknown; third-party apps are listed first
 
 
 class DeviceInfo(BaseModel):

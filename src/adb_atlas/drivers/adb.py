@@ -36,6 +36,14 @@ _LAUNCHER_QUERY = (
 )
 
 
+def _apps_json(apps: list[AppInfo]) -> list[dict[str, Any]]:
+    """Apps as query data; "system" only when known."""
+    return [
+        a.model_dump(mode="json", exclude={"system"} if a.system is None else None)
+        for a in apps
+    ]
+
+
 class _TypeFailed(Exception):
     pass
 
@@ -94,25 +102,41 @@ class AdbDriver:
             or None
         )
 
-    def _launchable(self) -> list[str] | None:
-        """Launchable packages (launcher activities), else every package; None if
-        neither command lists anything."""
+    def _packages(self, *flags: str) -> set[str]:
+        """`pm list packages [flags]` (lines "package:NAME"; noise ignored)."""
+        out = set()
+        for line in self._shell("pm", "list", "packages", *flags).splitlines():
+            line = line.strip()
+            if line.startswith("package:") and len(line) > len("package:"):
+                out.add(line[len("package:") :])
+        return out
+
+    def _launchable(self) -> list[AppInfo] | None:
+        """Launchable apps (launcher activities), else every package with
+        third-party ones first; None if neither command lists anything."""
         found: dict[str, None] = {}
         for line in self._shell(*_LAUNCHER_QUERY).splitlines():
             match = _COMPONENT.match(line)
             if match:
                 found[match.group(1)] = None
-        if not found:  # old Android or odd ROM: every installed package
-            for line in self._shell("pm", "list", "packages").splitlines():
-                line = line.strip()
-                if line.startswith("package:") and len(line) > len("package:"):
-                    found[line[len("package:") :]] = None
-        return sorted(found) if found else None
+        if found:
+            return [self._app(p) for p in sorted(found)]
+        third = self._packages("-3")  # old Android or odd ROM: every package
+        every = self._packages() | third
+        if not every:
+            return None
+        order = sorted(every, key=lambda p: (p not in third, p))
+        return [self._app(p, system=p not in third) for p in order]
+
+    def _app(self, package: str, system: bool | None = None) -> AppInfo:
+        return AppInfo(
+            package=package, version=self._versions.get(package), system=system
+        )
 
     def device_info(self) -> DeviceInfo:
         """Profile of the phone. App versions only when already cached (no
         dumpsys per app)."""
-        packages = self._launchable()
+        apps = self._launchable()
         size = tuple(self.device.window_size())
         return DeviceInfo(
             model=self._shell("getprop", "ro.product.model") or None,
@@ -120,9 +144,7 @@ class AdbDriver:
             android_version=self._shell("getprop", "ro.build.version.release") or None,
             locale=self._locale(),
             screen_size=(size[0], size[1]),
-            apps=None
-            if packages is None
-            else [AppInfo(package=p, version=self._versions.get(p)) for p in packages],
+            apps=apps,
         )
 
     @staticmethod
@@ -185,7 +207,7 @@ class AdbDriver:
             apps = self.device_info().apps
             if apps is None:
                 raise RuntimeError("could not list the installed apps")
-            return {"apps": [a.model_dump(mode="json") for a in apps]}
+            return {"apps": _apps_json(apps)}
         if action.query == "current_app":
             current = self.device.app_current()
             return {
@@ -193,7 +215,10 @@ class AdbDriver:
                 "activity": current.get("activity"),
             }
         if action.query == "device_info":
-            return self.device_info().model_dump(mode="json")
+            info = self.device_info()
+            data = info.model_dump(mode="json", exclude={"apps"})
+            data["apps"] = None if info.apps is None else _apps_json(info.apps)
+            return data
         raise ValueError(f"unknown query {action.query!r}")
 
     def _point(self, action: Action) -> tuple[int, int] | None:

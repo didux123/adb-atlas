@@ -133,6 +133,31 @@ def _merge(values: list[Any], new: str | None) -> list[Any]:
     return [*values, new]
 
 
+_DEVICE_STRINGS = {
+    "model": 255,
+    "manufacturer": 255,
+    "android_version": 64,
+    "locale": 64,
+}
+
+
+def _merge_apps(old: list[dict[str, Any]], info: DeviceInfo) -> list[dict[str, Any]]:
+    """New app list (sorted, deduped), keeping versions/system flags already known."""
+    known = {a["package"]: a for a in old}
+    merged: dict[str, dict[str, Any]] = {}
+    for app in info.apps or []:
+        prev = merged.get(app.package) or known.get(app.package) or {}
+        entry: dict[str, Any] = {
+            "package": app.package,
+            "version": app.version or prev.get("version"),
+        }
+        system = app.system if app.system is not None else prev.get("system")
+        if system is not None:
+            entry["system"] = system
+        merged[app.package] = entry
+    return [merged[pkg] for pkg in sorted(merged)]
+
+
 def _action_hash(action: RecipeStep) -> str:
     blob = json.dumps(
         action.model_dump(mode="json"), sort_keys=True, ensure_ascii=False
@@ -635,22 +660,14 @@ class AtlasStore:
             )
             row = session.get(Device, device_id, with_for_update=self.is_postgres)
             assert row is not None
-            for key in ("model", "manufacturer", "android_version", "locale"):
+            for key, size in _DEVICE_STRINGS.items():
                 value = getattr(info, key)
-                if value is not None:
-                    setattr(row, key, value)
+                if value is not None:  # oversized values are cut to the column
+                    setattr(row, key, value[:size])
             if info.screen_size is not None:
                 row.screen_w, row.screen_h = info.screen_size
             if info.apps is not None:
-                known = {a["package"]: a.get("version") for a in row.apps or []}
-                merged: dict[str, str | None] = {}
-                for app in info.apps:
-                    merged[app.package] = (
-                        app.version or merged.get(app.package) or known.get(app.package)
-                    )
-                row.apps = [
-                    {"package": pkg, "version": merged[pkg]} for pkg in sorted(merged)
-                ]
+                row.apps = _merge_apps(row.apps or [], info)
             row.updated_at = utcnow()
             self._notify(session, "device", {"id": device_id})
 

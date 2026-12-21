@@ -197,7 +197,7 @@ action = run.next_step(Observation(…, device_info=info))   # 1re observation s
 atlas.device("emulator-5554")                              # la fiche stockée (dict), ou None
 ```
 
-Les apps lançables s'obtiennent avec `adb shell cmd package query-activities --brief -a android.intent.action.MAIN -c android.intent.category.LAUNCHER` (lignes `package/activité`), à défaut `pm list packages`. Le pilote de test le fait avec `AdbDriver.device_info()`.
+Les apps lançables s'obtiennent avec `adb shell cmd package query-activities --brief -a android.intent.action.MAIN -c android.intent.category.LAUNCHER` (lignes `package/activité`), à défaut `pm list packages` (apps tierces de `pm list packages -3` en premier, pour qu'elles ne soient pas coupées par la limite de 300). Le pilote de test le fait avec `AdbDriver.device_info()`.
 
 **Règle des apps installées** : l'IA reçoit la liste des packages (triée, 300 au plus) et doit **ouvrir l'app visée avec `launch_app`** plutôt que la chercher sur l'écran d'accueil ou dans le tiroir d'apps. Un `launch_app` vers un package absent de la liste connue est refusé : l'IA est relancée une fois (« package not installed »), puis l'exécution échoue. Si la liste est inconnue ou vide, aucun contrôle.
 
@@ -215,7 +215,7 @@ if action.type == "query":
     run.report(Outcome(ok=True, data=data))   # ou Outcome(ok=False, error="…")
 ```
 
-Atlas met à jour la fiche (`installed_apps`, `device_info`) et transmet la réponse à l'IA à l'étape suivante. Un échec (`ok=False`, ou pas de `report`) est seulement signalé à l'IA, sans pénalité. Une `query` n'est **jamais apprise** : elle n'entre ni dans les recettes ni dans les transitions, et la navigation par le graphe ne l'utilise pas.
+Atlas met à jour la fiche (`installed_apps`, `device_info`) et transmet la réponse à l'IA à l'étape suivante. Un échec (`ok=False`, ou pas de `report`) est seulement signalé à l'IA, sans pénalité. La réponse courte reste dans l'historique envoyé à l'IA (ex. `query current_app → com.x/.Main`). Au plus 3 questions par passage sur un écran, et jamais deux fois la même : au-delà, l'IA est relancée une fois pour agir, puis l'exécution échoue (sans pénaliser de recette). Une `query` n'est **jamais apprise** : elle n'entre ni dans les recettes ni dans les transitions, et la navigation par le graphe ne l'utilise pas.
 
 **Pas de shell libre ni de liens profonds** : les textes à l'écran viennent de n'importe qui (un message reçu peut contenir des instructions pour l'IA) ; laisser l'IA lancer des commandes ouvrirait la porte à cette injection. Les liens profonds (`am start -d …`) ne sont pas connus d'avance pour chaque app : l'IA devrait les deviner.
 
@@ -288,4 +288,4 @@ Vue en direct, en lecture seule : arbre des apps, écrans, recettes, exécutions
 - Une politique (recette d'un but) n'a qu'**un seul écran terminal**, reconnu par son seul identifiant d'écran.
 - Si l'écran terminal est aussi l'écran de départ, succès et échec ne se distinguent pas : le garde-fou de l'appelant doit surveiller ce cas.
 - La première connexion `uiautomator2` **installe des APK auxiliaires** sur le téléphone (Redmi 9A / MIUI : accepter l'installation par USB).
-- **La validation sur téléphone réel reste à faire** : suivre [docs/e2e-checklist.md](docs/e2e-checklist.md). 326 tests passent, 6 sont sautés sans `ATLAS_TEST_PG_URL` (ceux de PostgreSQL). Les tests automatiques utilisent des dumps enregistrés et des doublures.
+- **La validation sur téléphone réel reste à faire** : suivre [docs/e2e-checklist.md](docs/e2e-checklist.md). 338 tests passent, 6 sont sautés sans `ATLAS_TEST_PG_URL` (ceux de PostgreSQL). Les tests automatiques utilisent des dumps enregistrés et des doublures.

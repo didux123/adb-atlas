@@ -143,3 +143,8 @@ def test_ai_query_action_requires_a_known_query():
     with pytest.raises(ValueError):
         AiAction(type="query", query="shell")
     assert AiAction(type="query", query="installed_apps").query == "installed_apps"
+
+
+def test_prompt_says_packages_not_installed_are_refused():
+    system = build_messages(make_req(), vision=False)[0]["content"]
+    assert "a package not installed on the phone is refused" in system

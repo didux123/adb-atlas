@@ -23,7 +23,12 @@ def installed_packages(device: dict[str, Any] | None) -> list[str] | None:
     """Sorted, unique launchable packages of a stored profile; None if unknown."""
     if device is None or device.get("apps") is None:
         return None
-    return sorted({app["package"] for app in device["apps"]})
+    system = {}
+    for app in device["apps"]:  # system apps last: the prompt cap cuts them first
+        system[app["package"]] = system.get(app["package"], True) and bool(
+            app.get("system")
+        )
+    return sorted(system, key=lambda pkg: (system[pkg], pkg))
 
 
 def _apps(raw: Any) -> list[AppInfo] | None:
@@ -65,6 +70,23 @@ def device_info_from_data(kind: QueryKind, data: Any) -> DeviceInfo | None:
         except ValidationError:
             continue
     return DeviceInfo(**fields) if fields else None
+
+
+def query_summary(kind: QueryKind, data: Any, *, error: str | None = None) -> str:
+    """Short, bounded answer for the run history (the AI sees what it was told)."""
+    if error is not None or not isinstance(data, dict):
+        return f"failed: {(error or 'no data returned')[:60]}"
+    if kind == "installed_apps":
+        apps = data.get("apps")
+        return f"{len(apps) if isinstance(apps, list) else 0} apps"
+    if kind == "current_app":
+        pkg, activity = data.get("package"), data.get("activity")
+        text = f"{pkg}/{activity}" if activity else str(pkg)
+        return text[:80]
+    parts = [str(data["model"])] if data.get("model") else []
+    if data.get("android_version"):
+        parts.append(f"Android {data['android_version']}")
+    return (", ".join(parts) or "ok")[:80]
 
 
 def query_result(

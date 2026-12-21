@@ -220,7 +220,7 @@ def test_queries_do_not_count_as_a_loop(atlas_factory, store):
         [
             resp("Liste", actions=[query("current_app")]),
             resp("Liste", actions=[query("device_info")]),
-            resp("Liste", actions=[query("current_app")]),
+            resp("Liste", actions=[query("installed_apps")]),
             resp("Liste", actions=[ai_tap(FAB)]),
         ]
     )
@@ -280,3 +280,141 @@ def test_navigation_never_replays_a_query():
 
     assert not usable(RecipeStep(type="query"), {})
     assert "query" not in OBSTACLE_TYPES
+
+
+# ---- review round 1: bounded queries, answers in history, more modes -----------------
+
+PAUL = idx_of(LIST, text="Paul")
+
+
+def test_ai_that_always_queries_ends_fast_without_penalty(atlas_factory, store):
+    nav = FakeNavigator(lambda req: resp("Liste", actions=[query("current_app")]))
+    run = atlas_factory(nav).start_run("d1", GOAL, VARS)
+    actions = []
+    for _ in range(30):
+        a = run.next_step(obs(LIST))
+        actions.append(a)
+        if a.type in ("done", "failed"):
+            break
+        run.report(Outcome(ok=True, data={"package": "com.x", "activity": ".Main"}))
+    assert actions[-1].type == "failed" and run.status == "failed"
+    assert "query limit" in actions[-1].reason
+    assert len(nav.requests) == 3  # query, repeat, retry with the hint
+    assert nav.requests[2].hint.startswith("query limit reached / already answered")
+    assert all(p.failure == 0 for p in _all(store, Policy))
+
+
+def test_query_repeat_retry_then_acts(atlas_factory, store):
+    nav = FakeNavigator(
+        [
+            resp("Liste", actions=[query("installed_apps")]),
+            resp("Liste", actions=[query("installed_apps")]),  # repeat: refused
+            resp("Liste", actions=[ai_tap(FAB)]),
+        ]
+    )
+    run = atlas_factory(nav).start_run("d1", GOAL, VARS)
+    run.next_step(obs(LIST))
+    run.report(Outcome(ok=True, data={"apps": [{"package": "a"}, {"package": "b"}]}))
+    a = run.next_step(obs(LIST))
+    assert a.type == "tap"
+    assert any("query installed_apps → 2 apps" in h for h in nav.requests[1].history)
+
+
+def test_query_counter_resets_on_a_new_screen(atlas_factory, store):
+    nav = FakeNavigator(
+        [
+            resp("Liste", actions=[query("current_app")]),
+            resp("Liste", actions=[ai_tap(FAB)]),
+            resp("Conversation", actions=[query("current_app")]),  # new visit: ok
+        ]
+    )
+    run = atlas_factory(nav).start_run("d1", GOAL, VARS)
+    run.next_step(obs(LIST))
+    run.report(Outcome(ok=True, data={"package": "com.x", "activity": ".Main"}))
+    run.next_step(obs(LIST))
+    run.report(Outcome(ok=True))
+    assert run.next_step(obs("conversation_empty.xml")).type == "query"
+
+
+def test_two_queries_of_different_kinds_in_a_row(atlas_factory, store):
+    nav = FakeNavigator(
+        [
+            resp("Liste", actions=[query("current_app")]),
+            resp("Liste", actions=[query("device_info")]),
+            resp("Liste", actions=[ai_tap(FAB)]),
+        ]
+    )
+    run = atlas_factory(nav).start_run("d1", GOAL, VARS)
+    assert run.next_step(obs(LIST)).query == "current_app"
+    run.report(Outcome(ok=True, data={"package": "com.x", "activity": ".Main"}))
+    assert run.next_step(obs(LIST)).query == "device_info"
+    run.report(Outcome(ok=False, error="boom " * 50))
+    assert run.next_step(obs(LIST)).type == "tap"
+    history = nav.requests[2].history
+    assert any("query current_app → com.x/.Main" in h for h in history)
+    failed = next(h for h in history if "query device_info" in h)
+    assert "failed" in failed and len(failed) < 140  # bounded
+
+
+def test_query_during_repair_resumes_the_repair(atlas_factory, store):
+    nav = FakeNavigator(
+        [
+            resp("Liste", actions=[ai_tap(PAUL)]),
+            resp("Liste", actions=[query("current_app")]),
+            resp("Liste", actions=[AiAction(type="tap", rel_point=(0.5, 0.2))]),
+        ]
+    )
+    atlas = atlas_factory(nav)
+    r1 = atlas.start_run("d", "Ouvrir {contact}", {"contact": "Paul"})
+    r1.next_step(obs(LIST))
+    r1.finish("aborted")
+    run = atlas.start_run("d", "Ouvrir {contact}", {"contact": "Zoé"})
+    q = run.next_step(obs(LIST))  # selector {contact}=Zoé not found → repair
+    assert q.type == "query" and nav.requests[1].hint == "selector not found"
+    run.report(Outcome(ok=True, data={"package": "p", "activity": ".A"}))
+    a = run.next_step(obs(LIST))
+    assert a.type == "tap" and a.target.rel_point == (0.5, 0.2)
+    assert nav.requests[2].hint == "selector not found"
+    assert nav.requests[2].query_result is not None
+
+
+def test_query_while_awaiting_terminal_never_replays(atlas_factory, store):
+    edit = idx_of("conversation_empty.xml", rid="compose_message_text")
+    send = idx_of("conversation_empty.xml", rid="send_message_button_icon")
+    recipe = [
+        AiAction(type="type_text", element_index=edit, text_template="{message}"),
+        ai_tap(send),
+    ]
+    nav = FakeNavigator(
+        [
+            resp("Conversation", actions=recipe, goal_reached=True),
+            resp("Conversation", actions=[query("current_app")]),
+            resp("Conversation", goal_reached=True),
+        ]
+    )
+    run = atlas_factory(nav).start_run("d", "G {message}", {"message": "Salut"})
+    run.next_step(obs("conversation_empty.xml"))
+    run.report(Outcome(ok=True))
+    run.next_step(obs("conversation_filled.xml"))
+    run.report(Outcome(ok=True))
+    q = run.next_step(obs("conversation_empty.xml"))  # goal check → AI queries
+    assert q.type == "query"
+    assert nav.requests[1].hint.startswith("the steps meant to reach the goal")
+    run.report(Outcome(ok=True, data={"package": "p", "activity": ".A"}))
+    done = run.next_step(obs("conversation_empty.xml"))
+    assert done.type == "done" and len(nav.requests) == 3  # asked, never replayed
+    assert nav.requests[2].hint.startswith("the steps meant to reach the goal")
+
+
+def test_policy_launching_a_missing_app_is_not_replayed(atlas_factory, store):
+    nav = FakeNavigator(
+        [resp("Liste", actions=[launch("com.gone")]), resp("Liste", [ai_tap(FAB)])]
+    )
+    atlas = atlas_factory(nav)
+    r1 = atlas.start_run("d1", GOAL, VARS)  # d1: list unknown, learned freely
+    r1.next_step(obs(LIST))
+    r1.finish("aborted")
+    store.upsert_device("d2", DeviceInfo(apps=apps("com.a")))
+    a = atlas.start_run("d2", GOAL, VARS).next_step(obs(LIST))
+    assert (a.type, a.source) == ("tap", "ai")  # the AI was asked instead
+    assert all(p.failure == 0 for p in _all(store, Policy))
