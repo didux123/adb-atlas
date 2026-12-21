@@ -17,6 +17,7 @@ from sqlalchemy import (
     String,
     Text,
     UniqueConstraint,
+    false,
     text,
 )
 from sqlalchemy.dialects.postgresql import JSONB
@@ -57,6 +58,11 @@ class Screen(Base):
     name: Mapped[str] = mapped_column(String(255), default="")
     description: Mapped[str] = mapped_column(Text, default="")
     is_obstacle: Mapped[bool] = mapped_column(Boolean, default=False)
+    # the app's main screen per an AI answer (task 18): sticky, never unset by
+    # Atlas; AtlasStore.set_screen_home(id, False) clears a wrong flag
+    is_home: Mapped[bool] = mapped_column(
+        Boolean, default=False, server_default=false()
+    )
     thumbnail: Mapped[bytes | None] = mapped_column(LargeBinary)
     elements: Mapped[list[Any]] = mapped_column(Json, default=list)
     locales: Mapped[list[Any]] = mapped_column(Json, default=list)

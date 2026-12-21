@@ -92,12 +92,14 @@ class StubAtlas:
 class StubDriver:
     def __init__(self):
         self.executed = []
+        self.actions = []
 
     def observe(self):
         return object()
 
     def execute(self, action):
         self.executed.append(action.type)
+        self.actions.append(action)
         return Outcome(ok=True)
 
 
@@ -378,6 +380,13 @@ class StubNavAtlas(StubAtlas):
     def home_screen(self, package):
         return self.home
 
+    def navigate_home(self, device_id, package, variables=None):
+        if self.home is None:
+            raise ValueError(f"no known screen for {package}")
+        self.navigated = (device_id, self.home)
+        self.home_package = package
+        return self.run
+
     def navigate(self, device_id, target_screen_id, variables=None):
         if target_screen_id == 404:
             raise ValueError("unknown screen 404")
@@ -418,7 +427,7 @@ def test_navigate_to_screen(nav_stubs):
 def test_navigate_home_uses_home_screen(nav_stubs):
     atlas, _run, _ = nav_stubs([act("done")], home=3)
     assert nav_invoke("--home", "--app", "com.x").exit_code == 0
-    assert atlas.navigated == ("S", 3)
+    assert atlas.navigated == ("S", 3) and atlas.home_package == "com.x"
 
 
 def test_navigate_failures(nav_stubs):
@@ -537,6 +546,95 @@ def test_navigate_home_full_loop(monkeypatch, store):
     assert nav.requests == []
     goal = f"navigate:{ids['Liste']}"
     assert [r["status"] for r in store.recent_runs() if r["goal"] == goal] == ["done"]
+
+
+def test_run_app_launch_is_cold(stubs):
+    _, _, driver = stubs([act("done")])
+    r = invoke("--app", "com.x")
+    assert r.exit_code == 0, r.output
+    first = driver.actions[0]
+    assert first.type == "launch_app" and first.package == "com.x" and first.cold
+
+
+def test_describe_shows_cold_launch():
+    line = cli_mod._describe(act("launch_app", package="com.x", cold=True))
+    assert "launch_app com.x (cold)" in line
+    assert "(cold)" not in cli_mod._describe(act("launch_app", package="com.x"))
+
+
+def test_navigate_home_cold_launch_full_loop(monkeypatch, store):
+    """Real resume scenario: the phone shows a conversation, no back edge known;
+    the cold launch lands on the AI-flagged home list."""
+    from fake_device import FakeDevice
+
+    from adb_atlas.contract import Observation
+    from adb_atlas.drivers.adb import AdbDriver
+
+    pkg = "com.google.android.apps.messaging"
+
+    def ob(name):
+        return Observation(
+            ui_dump=dump(name), package=pkg, activity=".Conv", screen_size=(1080, 2400)
+        )
+
+    home = NavigatorResponse(
+        screen_name="Liste",
+        screen_description="d",
+        is_obstacle=False,
+        is_app_home=True,
+        actions=[
+            AiAction(
+                type="tap", element_index=idx("messages_list_3.xml", "start_chat_fab")
+            )
+        ],
+        goal_reached=False,
+    )
+    conv = NavigatorResponse(
+        screen_name="Conversation",
+        screen_description="d",
+        is_obstacle=False,
+        actions=[],
+        goal_reached=True,
+    )
+    learner = Atlas(
+        AtlasConfig(db_url=store.db_url),
+        navigator=FakeNavigator([home, conv]),
+        store=store,
+    )
+    r1 = learner.start_run("S", "Ouvrir une conversation", {})
+    assert r1.next_step(ob("messages_list_3.xml")).type == "tap"
+    r1.report(Outcome(ok=True))
+    assert r1.next_step(ob("conversation_empty.xml")).type == "done"
+
+    class Phone(FakeDevice):
+        cold = False
+
+        def dump_hierarchy(self):
+            return dump(
+                "messages_list_3.xml" if self.cold else "conversation_empty.xml"
+            )
+
+        def app_current(self):
+            return {"package": pkg, "activity": ".Conv"}
+
+        def app_start(self, p, stop=False):
+            super().app_start(p, stop=stop)
+            self.cold = self.cold or stop
+
+    phone = Phone()
+    nav = FakeNavigator([])
+    atlas = Atlas(AtlasConfig(db_url=store.db_url), navigator=nav, store=store)
+    monkeypatch.setattr(cli_mod, "make_atlas", lambda max_steps=None: atlas)
+    monkeypatch.setattr(
+        cli_mod,
+        "make_driver",
+        lambda serial: AdbDriver(serial, device=phone, sleep=lambda s: None),
+    )
+    r = runner.invoke(app, ["navigate", "--device", "S", "--home", "--app", pkg])
+    assert r.exit_code == 0, r.output
+    assert ("app_start", pkg, "stop") in phone.calls
+    assert f"launch_app {pkg} (cold)" in r.output and "done" in r.output
+    assert nav.requests == []
 
 
 # ---- §5.10: device profile -------------------------------------------------------

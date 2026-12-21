@@ -53,6 +53,11 @@ never a message of the history). Leave it empty ([]) for generic screens (a list
 menu, a settings page, a popup). Use only templates of the variables listed below, \
 one per entry, never values. Before acting on a specific screen, check it shows the \
 right instance; if not, go to the right one (e.g. back, search).
+- Set "is_app_home" to true only when this screen is the app's main/home screen: \
+the screen a fresh launch of the app shows (its main list, feed, inbox, dashboard or \
+start tab), whatever the goal. Never for a detail, a thread or conversation, a \
+profile, a form, a settings page, a dialog or a popup, even if the app reopened on \
+it (apps often resume their last screen).
 - When "Entity variables" are listed, they identify an entity (contact, user, \
 profile...): screens showing one specific entity of those variables (chat, profile, \
 thread...) MUST be declared in "screen_instance" with the element that shows it.

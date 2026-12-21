@@ -252,6 +252,7 @@ def step_action(
         file_var=step.file_var,
         file_path=file_value.path if isinstance(file_value, File) else None,
         missing=step.missing,
+        cold=step.cold,
         source=source,
         screen_id=ctx.screen_id,
         confidence=LOW_CONFIDENCE if low else CONFIDENCE[source],

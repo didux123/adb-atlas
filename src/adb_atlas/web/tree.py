@@ -15,6 +15,7 @@ class TreeNode:
     screen_id: int
     name: str
     is_obstacle: bool
+    is_home: bool = False  # the app's main screen per the AI (task 18)
     children: list[TreeNode] = field(default_factory=list)
     links: list[int] = field(default_factory=list)  # edges to already-shown screens
 
@@ -39,7 +40,7 @@ def build_tree(
 
     def make(sid: int) -> TreeNode:
         s = by_id[sid]
-        node = TreeNode(sid, s.name, s.is_obstacle)
+        node = TreeNode(sid, s.name, s.is_obstacle, s.is_home)
         placed[sid] = node
         return node
 

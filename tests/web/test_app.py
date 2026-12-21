@@ -120,3 +120,12 @@ def test_screen_page_shows_instance_templates(client, seeded_store):
     )
     r = client.get(f"/screens/{sid}")
     assert "propre à" in r.text and "{contact}" in r.text
+
+
+def test_home_screen_badge_on_tree_and_screen_page(client, seeded_store):
+    sid = first_screen(seeded_store).id
+    assert "🏠" not in client.get(f"/screens/{sid}").text
+    seeded_store.set_screen_home(sid, True)
+    page = client.get(f"/screens/{sid}").text
+    assert "🏠" in page and "accueil de l'app" in page
+    assert "🏠" in client.get(f"/apps/{MESSAGING}").text

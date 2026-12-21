@@ -351,3 +351,36 @@ def test_inject_events_refusal_explained_for_type_text(fake_device):
     )
     assert not out.ok and "USB debugging (Security settings)" in out.error
     assert "s3cr3t" not in out.error
+
+
+# ---- task 18: cold launch --------------------------------------------------------
+
+
+def test_cold_launch_stops_then_starts(fake_device):
+    out = driver(fake_device).execute(
+        Action(type="launch_app", package="com.x", cold=True, source="atlas")
+    )
+    assert out.ok
+    assert ("app_start", "com.x", "stop") in fake_device.calls
+    assert ("app_start", "com.x") not in fake_device.calls
+
+
+def test_cold_launch_falls_back_to_force_stop(fake_device):
+    fake_device.fail_on = "app_start_stop"
+    out = driver(fake_device).execute(
+        Action(type="launch_app", package="com.x", cold=True, source="atlas")
+    )
+    assert out.ok
+    starts = [c for c in fake_device.calls if c[0] in ("shell", "app_start")]
+    assert starts == [
+        ("shell", ["am", "force-stop", "com.x"]),
+        ("app_start", "com.x"),
+    ]
+
+
+def test_warm_launch_never_stops(fake_device):
+    driver(fake_device).execute(
+        Action(type="launch_app", package="com.x", source="atlas")
+    )
+    assert ("app_start", "com.x") in fake_device.calls
+    assert not any(c[0] == "shell" and "force-stop" in c[1] for c in fake_device.calls)

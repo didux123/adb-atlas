@@ -5,7 +5,7 @@ from __future__ import annotations
 import logging
 import time
 from collections.abc import Iterable
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from typing import TYPE_CHECKING, Any
 
 from adb_atlas.ai.schema import (
@@ -123,6 +123,14 @@ class Discovery:
                 locale=ctx.obs.locale,
                 app_version=ctx.obs.app_version,
             )
+        if (  # sticky (task 18): a later "false" never clears it
+            resp.is_app_home
+            and not resp.is_obstacle
+            and not resp.screen_instance
+            and not ctx.screen.is_home
+        ):
+            self._store.set_screen_home(ctx.screen.id, True)
+            ctx.screen = replace(ctx.screen, is_home=True)
         self._record_transition(ctx.screen.id)
         return ctx.screen
 

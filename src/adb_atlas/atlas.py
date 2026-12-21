@@ -136,8 +136,10 @@ class Atlas:
     # ---- graph navigation (no AI) ----------------------------------------------------
 
     def home_screen(self, package: str) -> int | None:
-        """The app's home: target of its most frequent launch_app transition, else its
-        first screen (same rule as the web tree). None if the app is unknown."""
+        """The app's home (same rule as the web tree): a screen the AI flagged as the
+        app's main screen (most hits, then lowest id), else the target of its most
+        frequent launch_app transition, else its first screen. None if the app is
+        unknown. A wrong flag is cleared with `store.set_screen_home(id, False)`."""
         screens, transitions = self.store.app_graph(package)
         return default_root(screens, transitions)
 
@@ -151,13 +153,32 @@ class Atlas:
             if needle in s.name.casefold() or needle in s.description.casefold()
         ]
 
+    def navigate_home(
+        self,
+        device_id: str,
+        package: str,
+        variables: Mapping[str, VariableValue] | None = None,
+    ) -> NavigationRun:
+        """Drive to the app's home screen, without any AI call. Any screen of the app
+        flagged as home counts as reached. When no safe graph path exists, or the
+        current screen is unknown or in another app, it emits ONE cold
+        `launch_app` (force-stop + start: resets the app's state, e.g. a draft).
+        Raises ValueError when the app has no known screen."""
+        target = self.home_screen(package)
+        if target is None:
+            raise ValueError(f"no known screen for {package}")
+        return self.navigate(device_id, target, variables, home_package=package)
+
     def navigate(
         self,
         device_id: str,
         target_screen_id: int,
         variables: Mapping[str, VariableValue] | None = None,
+        *,
+        home_package: str | None = None,
     ) -> NavigationRun:
-        """Drive to a known screen along recorded transitions, without any AI call."""
+        """Drive to a known screen along recorded transitions, without any AI call.
+        `home_package`: navigation towards that app's home (see navigate_home)."""
         target = self.store.get_screen(target_screen_id)
         if target is None:
             raise ValueError(f"unknown screen {target_screen_id}")
@@ -173,4 +194,5 @@ class Atlas:
             variables=values,
             config=self.config,
             store=self.store,
+            home_package=home_package,
         )

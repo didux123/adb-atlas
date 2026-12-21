@@ -230,3 +230,20 @@ def test_per_run_timeout_on_postgres(pg_store):
     assert pg_store.expire_stale_runs(timedelta(minutes=30)) == 1
     statuses = {r["id"]: r["status"] for r in pg_store.recent_runs()}
     assert statuses[waiting] == "running" and statuses[default] == "expired"
+
+
+def test_screen_home_flag_on_postgres(pg_store):
+    fp = Fingerprint("k-home", frozenset({"a"}), False)
+    sid = pg_store.upsert_screen(fp, "app.home", None, **KW).id
+    assert pg_store.get_screen(sid).is_home is False
+    pg_store.set_screen_home(sid, True)
+    assert pg_store.get_screen(sid).is_home is True
+    assert pg_store.screen_detail(sid)["is_home"] is True
+    with pg_store.engine.connect() as conn:
+        default = conn.execute(
+            text(
+                "SELECT column_default, is_nullable FROM information_schema.columns "
+                "WHERE table_name='screens' AND column_name='is_home'"
+            )
+        ).one()
+    assert default[0] == "false" and default[1] == "NO"

@@ -22,6 +22,8 @@ class RecipeStep(BaseModel):
     # type_text of an input the caller supplied after need_variable (task 17): what
     # to ask again, without the AI, when a replay lacks that variable
     need: MissingVariable | None = None
+    # launch_app: cold start (force-stop then start); learned steps keep it
+    cold: bool = False
 
 
 def step_signatures(step: RecipeStep) -> set[str]:

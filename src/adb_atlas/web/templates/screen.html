@@ -3,7 +3,8 @@
 {% block content %}
 <p><a href="/apps/{{ s.package }}">← {{ s.package }}</a></p>
 <h1>{{ s.name or ("écran " ~ s.id) }}
-  {% if s.is_obstacle %}<span class="badge obstacle">obstacle</span>{% endif %}</h1>
+  {% if s.is_obstacle %}<span class="badge obstacle">obstacle</span>{% endif %}
+  {% if s.is_home %}<span class="badge home" title="écran principal de l'app, d'après l'IA">🏠 accueil de l'app</span>{% endif %}</h1>
 <div class="cols">
   {% if s.has_thumbnail %}<img class="thumb" src="/screens/{{ s.id }}/thumbnail.jpg" alt="capture de l'écran">{% endif %}
   <div>

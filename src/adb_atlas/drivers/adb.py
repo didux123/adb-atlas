@@ -288,6 +288,17 @@ class AdbDriver:
         }[direction]
         self.device.swipe(x1, y1, x2, y2, 0.3)
 
+    def _cold_start(self, package: str) -> None:
+        """Force-stop then start: the app opens on its main screen, not the one it
+        would resume. Falls back to `am force-stop` + start if app_start(stop=True)
+        fails."""
+        d = self.device
+        try:
+            d.app_start(package, stop=True)
+        except Exception:  # noqa: BLE001  # older uiautomator2 / odd ROMs
+            d.shell(["am", "force-stop", package])
+            d.app_start(package)
+
     def _execute(self, a: Action) -> None:
         d = self.device
         if a.type in ("tap", "long_press"):
@@ -315,7 +326,10 @@ class AdbDriver:
         elif a.type == "launch_app":
             if not a.package:
                 raise ValueError("launch_app: no package")
-            d.app_start(a.package)
+            if a.cold:
+                self._cold_start(a.package)
+            else:
+                d.app_start(a.package)
         elif a.type == "wait":
             self._sleep(1.0)
         elif a.type == "push_file":

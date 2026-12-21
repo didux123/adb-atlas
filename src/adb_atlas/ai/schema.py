@@ -114,6 +114,12 @@ class NavigatorResponse(BaseModel):
     actions: list[AiAction]
     goal_reached: bool
     impossible_reason: str | None = None
+    is_app_home: bool = Field(
+        default=False,
+        description="True when this screen is the app's main/home screen: the one "
+        "a fresh launch of the app shows (main list, feed, dashboard). Never for a "
+        "detail, thread, conversation, form, dialog or popup.",
+    )
     screen_instance: list[InstanceRef] = Field(
         default=[],
         description="The goal variables this screen is specific to, each with the "

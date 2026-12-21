@@ -58,6 +58,9 @@ class ScreenRecord:
     name: str
     description: str
     is_obstacle: bool
+    # the app's main screen per an AI answer (task 18); sticky
+    is_home: bool = False
+    hits: int = 0
 
 
 @dataclass(frozen=True)
@@ -108,6 +111,8 @@ def _screen_record(row: Screen) -> ScreenRecord:
         name=row.name,
         description=row.description,
         is_obstacle=row.is_obstacle,
+        is_home=bool(row.is_home),
+        hits=row.hits or 0,
     )
 
 
@@ -188,9 +193,11 @@ def _merge_apps(old: list[dict[str, Any]], info: DeviceInfo) -> list[dict[str, A
 
 
 def _action_hash(action: RecipeStep) -> str:
-    # `need` (task 17) is metadata of a step, not its identity: hashes stay stable
+    # `need` (task 17) is metadata of a step, not its identity: hashes stay stable;
+    # `cold` (task 18) counts only when set, so older warm steps keep their hash
+    exclude = {"need"} if action.cold else {"need", "cold"}
     blob = json.dumps(
-        action.model_dump(mode="json", exclude={"need"}),
+        action.model_dump(mode="json", exclude=exclude),
         sort_keys=True,
         ensure_ascii=False,
     )
@@ -402,6 +409,16 @@ class AtlasStore:
             screen.last_seen = utcnow()
             screen.locales = _merge(screen.locales, locale)
             screen.app_versions = _merge(screen.app_versions, app_version)
+            self._notify(session, "screen", {"id": screen_id})
+
+    def set_screen_home(self, screen_id: int, is_home: bool) -> None:
+        """Flag (or clear) the app's home screen. Atlas sets it from AI answers and
+        never clears it; call with False to fix a wrong flag. Unknown id: no-op."""
+        with self._sessions.begin() as session:
+            screen = session.get(Screen, screen_id)
+            if screen is None or screen.is_home == is_home:
+                return
+            screen.is_home = is_home
             self._notify(session, "screen", {"id": screen_id})
 
     # ---- policies --------------------------------------------------------------------
@@ -933,6 +950,7 @@ class AtlasStore:
                 "name": screen.name,
                 "description": screen.description,
                 "is_obstacle": screen.is_obstacle,
+                "is_home": bool(screen.is_home),
                 "has_thumbnail": screen.thumbnail is not None,
                 "elements": screen.elements,
                 "locales": screen.locales,

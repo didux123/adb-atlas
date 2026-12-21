@@ -12,6 +12,7 @@
 {% endmacro %}
 {% macro label(n) %}<a href="/screens/{{ n.screen_id }}">{{ n.name or ("écran " ~ n.screen_id) }}</a>
   {% if n.is_obstacle %}<span class="badge obstacle">obstacle</span>{% endif %}
+  {% if n.is_home %}<span class="badge home" title="accueil de l'app">🏠</span>{% endif %}
   {% if n.screen_id in terminals %}<span class="badge terminal" title="écran terminal d'un but">🏁</span>{% endif %}
   {% if out_counts.get(n.screen_id) %}<span class="muted">{{ out_counts[n.screen_id] }} transition(s)</span>{% endif %}{% endmacro %}
 {% block title %}{{ package }} · ADB Atlas{% endblock %}

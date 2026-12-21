@@ -182,6 +182,9 @@ class Action(BaseModel):
     file_path: str | None = None
     missing: MissingVariable | None = None
     query: QueryKind | None = None
+    # launch_app only: force-stop the app, then start it (fresh main screen);
+    # the caller must honour it (task 18). Never set by Atlas inside a goal recipe
+    cold: bool = False
     source: Literal["atlas", "ai"]
     screen_id: int | None = None
     confidence: float = 1.0

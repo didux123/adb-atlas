@@ -57,3 +57,11 @@ def test_explicit_root_and_obstacle_flag():
 
 def test_empty():
     assert build_tree([], []) == []
+
+
+def test_tree_root_and_flag_follow_is_home():
+    out = screens("A", "B")
+    out[1] = ScreenRecord(IDS["B"], "p", None, "B", "", False, is_home=True)
+    roots = build_tree(out, [t("A", "B")])
+    assert roots[0].name == "B" and roots[0].is_home is True
+    assert roots[1].name == "A" and roots[1].is_home is False

@@ -11,10 +11,15 @@ from adb_atlas.knowledge.store import ScreenRecord
 def default_root(
     screens: list[ScreenRecord], transitions: list[dict[str, Any]]
 ) -> int | None:
-    """The app's home: target of the most frequent `launch_app` transition, else
-    its lowest screen id (ids grow with first_seen). None without screens."""
+    """The app's home: a screen the AI flagged as the app's main screen (most hits,
+    then lowest id); else the target of the most frequent `launch_app` transition
+    (unreliable alone: apps may resume their last screen), else the lowest screen
+    id (ids grow with first_seen). None without screens."""
     if not screens:
         return None
+    homes = [s for s in screens if s.is_home]
+    if homes:
+        return min(homes, key=lambda s: (-s.hits, s.id)).id
     launches: Counter[int] = Counter()
     for t in transitions:
         if (t.get("action") or {}).get("type") == "launch_app":

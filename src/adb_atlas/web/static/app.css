@@ -12,6 +12,7 @@ code { font-size: 12px; word-break: break-all; }
 .badge { font-size: 12px; padding: 0 .4rem; border: 1px solid var(--b); border-radius: 6px; }
 .badge.obstacle { background: #f59e0b33; }
 .badge.terminal, .st-done { background: #16a34a33; }
+.badge.home { background: #3b82f633; }
 .st-failed, .st-aborted { background: #dc262633; }
 .st-running { background: #2563eb33; }
 .src-ai { background: #8b5cf633; }

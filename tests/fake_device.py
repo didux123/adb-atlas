@@ -77,8 +77,12 @@ class FakeDevice:
     def press(self, key):
         self.calls.append(("press", key))
 
-    def app_start(self, pkg):
-        self.calls.append(("app_start", pkg))
+    def app_start(self, pkg, stop=False):
+        if stop:  # cold start (task 18): recorded apart from a warm start
+            self._maybe_fail("app_start_stop")
+            self.calls.append(("app_start", pkg, "stop"))
+        else:
+            self.calls.append(("app_start", pkg))
 
     def push(self, local, remote):
         self.calls.append(("push", local, remote))

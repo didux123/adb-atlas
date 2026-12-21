@@ -128,6 +128,8 @@ def _describe(action: Action) -> str:
         if not target and action.target.bounds:
             target = str(action.target.bounds)
     extra = action.package or action.direction or action.file_path or action.query or ""
+    if action.type == "launch_app" and action.cold:
+        extra = f"{extra} (cold)"
     return f"[{action.source}] {action.type} {target or extra} {action.reason}".rstrip()
 
 
@@ -198,8 +200,8 @@ def run(
         )
     except ValueError as exc:
         raise typer.BadParameter(str(exc)) from None
-    launch = (
-        Action(type="launch_app", package=app_package, source="atlas")
+    launch = (  # cold: learning starts from the app's real main screen (task 18)
+        Action(type="launch_app", package=app_package, cold=True, source="atlas")
         if app_package
         else None
     )
@@ -342,7 +344,12 @@ def navigate(
         int | None, typer.Option("--to", help="Target screen id (see the web UI)")
     ] = None,
     home: Annotated[
-        bool, typer.Option("--home", help="Go to the app's home screen (needs --app)")
+        bool,
+        typer.Option(
+            "--home",
+            help="Go to the app's home screen (needs --app); may force-stop and "
+            "restart the app once when no safe path is known",
+        ),
     ] = False,
     app_package: Annotated[
         str | None, typer.Option("--app", help="Package whose home --home targets")
@@ -363,13 +370,12 @@ def navigate(
     if to is not None and app_package:
         raise typer.BadParameter("--app only goes with --home", param_hint="--app")
     atlas = make_atlas(max_steps)
-    target = to if to is not None else atlas.home_screen(app_package or "")
-    if target is None:
-        typer.echo(f"no known screen for {app_package}", err=True)
-        raise typer.Exit(1)
     try:
-        run_ = atlas.navigate(device, target)
-    except ValueError as e:  # unknown screen id
+        if to is not None:
+            run_ = atlas.navigate(device, to)
+        else:  # may cold-launch the app once (resets its state)
+            run_ = atlas.navigate_home(device, app_package or "")
+    except ValueError as e:  # unknown screen id / app without any known screen
         typer.echo(f"error: {e}", err=True)
         raise typer.Exit(1) from None
     code = _drive(run_, make_driver(device), {}, verbose)

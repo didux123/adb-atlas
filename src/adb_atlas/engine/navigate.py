@@ -160,6 +160,7 @@ class NavigationRun:
         variables: Mapping[str, VariableValue],
         config: AtlasConfig,
         store: AtlasStore,
+        home_package: str | None = None,
     ) -> None:
         self.id = run_id
         self.device_id = device_id
@@ -180,6 +181,10 @@ class NavigationRun:
         self._state: str | None = None
         self._streak = 0
         self._obstacle: tuple[int, int, int] | None = None  # (policy, screen, pos)
+        # navigation towards this app's home: any of its home screens is reached,
+        # and one cold launch_app is allowed (task 18)
+        self._home_package = home_package
+        self._cold_launched = False
 
     # ---- public API ------------------------------------------------------------------
 
@@ -191,7 +196,7 @@ class NavigationRun:
         reached = (
             isinstance(ctx, ObsContext)
             and ctx.screen is not None
-            and ctx.screen.id == self._target.id
+            and (ctx.screen.id == self._target.id or self._is_home(ctx.screen))
         )
         if reached:  # even on the last allowed step
             assert isinstance(ctx, ObsContext) and ctx.screen is not None
@@ -204,6 +209,10 @@ class NavigationRun:
         self._drop_ineffective(ctx)
         self._track(ctx)
         screen = ctx.screen
+        if self._home_package is not None and (
+            screen is None or screen.package != self._home_package
+        ):  # unknown screen or another app: only a fresh start leads home
+            return self._cold_launch(ctx)
         if screen is None:
             return self._terminal("failed", "unknown screen: no AI in navigation", ctx)
         if self._streak >= self._config.loop_threshold:
@@ -288,6 +297,8 @@ class NavigationRun:
         names, edges = self._graph(screen)
         while True:  # each pass drops one edge: bounded by the edge count
             path = shortest_path(edges, screen.id, self._target.id)
+            if not path and self._home_package is not None:
+                return self._cold_launch(ctx)
             if not path:
                 return self._terminal(
                     "failed",
@@ -306,6 +317,30 @@ class NavigationRun:
                     return action
             self._dropped.add(edge.key)
             edges = [e for e in edges if e.key != edge.key]
+
+    def _is_home(self, screen: ScreenRecord) -> bool:
+        return (
+            self._home_package is not None
+            and screen.is_home
+            and screen.package == self._home_package
+        )
+
+    def _cold_launch(self, ctx: ObsContext) -> Action:
+        """Force-stop and restart the app (home navigation only, at most once per
+        navigation): it then opens on its main screen. Resets the app's state."""
+        assert self._home_package is not None
+        if self._cold_launched:
+            return self._terminal("failed", "home not reached", ctx)
+        self._cold_launched = True
+        action = Action(
+            type="launch_app",
+            package=self._home_package,
+            cold=True,
+            source="atlas",
+            screen_id=ctx.screen_id,
+            reason=f"navigate: cold start of {self._home_package} (no safe path home)",
+        )
+        return self._emit(action, ctx)
 
     def _obstacle_step(self, ctx: ObsContext, screen: ScreenRecord) -> Action | None:
         """Next step of the screen's global obstacle policy, if any is servable."""
