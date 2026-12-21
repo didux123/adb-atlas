@@ -65,6 +65,9 @@ class Run(Discovery):
         self._previous_name: str | None = None
         self._streak = 0
         self._failed_now: set[int] = set()  # policies failed in this next_step
+        # (policy, screen) that failed in this run: never replayed there again
+        self._failed_pairs: set[tuple[int, int]] = set()
+        self._fail_hint: str | None = None  # report(ok=False) error, for the AI
         self._history: list[str] = []
         self._ledger = Ledger()  # executed steps, confirmed when the run ends
         self._provided_on: str | None = None  # screen where provide() was called
@@ -118,6 +121,8 @@ class Run(Discovery):
             self._recipe = None
             self._ledger.unmark(pending.row_id)
             self._fail_policy(pending.policy_id)
+            self._failed_pairs.add((pending.policy_id, pending.screen_id))
+            self._fail_hint = f"execution failed: {outcome.error or 'unknown error'}"
 
     def finish(self, status: Literal["done", "aborted", "failed"]) -> None:
         """End the run. Repeating the final status is a no-op; another one raises."""
@@ -164,8 +169,9 @@ class Run(Discovery):
             self._streak = 1
         if self._ident is not None and ctx.ident != self._ident:
             self._previous_name = self._name
+        fail_hint, self._fail_hint = self._fail_hint, None
         if pending is None:
-            return None
+            return fail_hint
         if ctx.ident != pending.ident or ctx.state != pending.state or exempt:
             self._ledger.mark(pending)
             self._transition_from = (pending.screen_id, pending.step)
@@ -173,6 +179,7 @@ class Run(Discovery):
                 self._record_transition(ctx.screen.id)
             return None
         self._ledger.unmark(pending.row_id)  # even if reported ok: it did nothing
+        self._failed_pairs.add((pending.policy_id, pending.screen_id))
         self._fail_policy(pending.policy_id)
         self._recipe = None
         return "screen unchanged"
@@ -215,9 +222,18 @@ class Run(Discovery):
             return self._ask(ctx, "loop")
         if ctx.screen is not None:
             policy = self._store.get_policy(self.goal, ctx.screen.id)
-            if policy is not None and policy.recipe:
+            if self._replayable(policy, ctx):
+                assert policy is not None
                 return self._replay(ctx, policy)
         return self._ask(ctx, hint)
+
+    def _replayable(self, policy: PolicyRecord | None, ctx: ObsContext) -> bool:
+        """A policy that failed on this screen in this run goes back to the AI."""
+        return (
+            policy is not None
+            and bool(policy.recipe)
+            and (policy.id, ctx.screen_id) not in self._failed_pairs
+        )
 
     def _replay(self, ctx: ObsContext, policy: PolicyRecord) -> Action:
         assert ctx.screen is not None

@@ -42,6 +42,7 @@ class Discovery:
     _expecting: bool
     _expected_terminal: int | None
     _expected_policy: int | None
+    _failed_pairs: set[tuple[int, int]]
 
     def _known_screen(self, ctx: ObsContext, resp: NavigatorResponse) -> ScreenRecord:
         """Store the screen the AI just described, and the transition that led to it."""
@@ -106,7 +107,7 @@ class Discovery:
             return self._terminal("done", "atlas", "goal completed", ctx)
         if ctx.screen is not None and not looping:
             obstacle = self._store.get_policy(self.goal, ctx.screen.id, scope="global")
-            if obstacle is not None and obstacle.recipe:
+            if self._replayable(obstacle, ctx):
                 return self._replay(ctx, obstacle)
         extra = "loop" if looping else hint
         return self._ask(
@@ -134,6 +135,7 @@ class Discovery:
             recipe=serve.collapse_swipes(steps),
             scope=scope,
         )
+        self._failed_pairs.discard((policy.id, screen_id))
         if scope == "goal" and self._expecting:  # the AI says: not reached yet
             if self._expected_policy is not None:  # un-learn a wrong completes_goal
                 self._store.unmark_completes_goal(self._expected_policy)
@@ -163,6 +165,7 @@ class Discovery:
             self._start_ai_recipe(screen.id, resp, steps)
             return self._serve(ctx, fresh)
         recipe.steps = serve.merge_selectors(recipe.steps, steps, offset)
+        self._failed_pairs.discard((recipe.policy_id, screen.id))  # AI re-decided
         self._store.update_policy_recipe(
             recipe.policy_id, serve.collapse_swipes(recipe.steps)
         )

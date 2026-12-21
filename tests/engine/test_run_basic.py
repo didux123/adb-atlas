@@ -293,8 +293,9 @@ def test_report_failure_marks_step_and_drops_recipe(atlas_factory, store):
     steps = store.run_steps(run.id)
     assert steps[0]["executed"] is False and steps[0]["outcome_error"] == "element gone"
     a = run.next_step(obs("conversation_empty.xml"))
-    # recipe dropped: replayed from step 0 (policy still active), not step 1
-    assert a.type == "type_text" and a.source == "atlas"
+    # the failed policy is never blindly replayed on this screen: the AI decides
+    assert a.type == "type_text" and a.source == "ai"
+    assert nav.requests[-1].hint == "execution failed: element gone"
 
 
 def test_report_ok_marks_executed(atlas_factory, store):
@@ -306,12 +307,13 @@ def test_report_ok_marks_executed(atlas_factory, store):
 
 
 def test_unchanged_screen_drops_recipe_and_counts_failure(atlas_factory, store):
-    nav = FakeNavigator([conversation_resp()])
+    nav = FakeNavigator([conversation_resp(), conversation_resp()])
     run = atlas_factory(nav).start_run("d", "G {message}", {"message": "ab"})
     a = run.next_step(obs("conversation_empty.xml"))
     run.report(Outcome(ok=True))
     b = run.next_step(obs("conversation_empty.xml"))  # nothing typed: same state
-    assert b.type == "type_text"  # restarted at step 0
+    assert b.type == "type_text" and b.source == "ai"  # restarted by the AI
+    assert nav.requests[-1].hint == "screen unchanged"
     policy = store.screen_detail(a.screen_id)["policies"][0]
     assert policy["failure"] == 1
 

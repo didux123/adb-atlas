@@ -63,12 +63,12 @@ def test_report_failure_counts_policy_failure(atlas_factory, store):
 
 
 def test_report_failure_and_unchanged_screen_count_once(atlas_factory, store):
-    nav = FakeNavigator([list_resp()])
+    nav = FakeNavigator([list_resp(), list_resp()])
     run = atlas_factory(nav).start_run("d", "G", {})
     a = run.next_step(obs("messages_list_3.xml"))
     run.report(Outcome(ok=False, error="adb"))
     run.next_step(obs("messages_list_3.xml"))  # same screen: not a 2nd failure
-    assert policy(store, a.screen_id)["failure"] == 1
+    assert policy(store, a.screen_id, 0)["failure"] == 1  # the first policy
 
 
 def test_two_execution_failures_force_ai(atlas_factory, store):
@@ -91,12 +91,12 @@ def test_two_execution_failures_force_ai(atlas_factory, store):
 
 
 def test_unchanged_screen_counts_as_failure(atlas_factory, store):
-    nav = FakeNavigator([list_resp()])
+    nav = FakeNavigator([list_resp(), list_resp()])
     run = atlas_factory(nav).start_run("d", "G", {})
     a = run.next_step(obs("messages_list_3.xml"))
     run.report(Outcome(ok=True))
     run.next_step(obs("messages_list_3.xml"))
-    assert policy(store, a.screen_id)["failure"] == 1
+    assert policy(store, a.screen_id, 0)["failure"] == 1  # the first policy
 
 
 # ---- finish semantics ------------------------------------------------------------
@@ -241,7 +241,7 @@ def test_max_steps(atlas_factory):
 
 
 def test_loop_guard_sends_hint(atlas_factory):
-    nav = FakeNavigator([list_resp(), list_resp()])
+    nav = FakeNavigator([list_resp()] * 3)
     run = atlas_factory(nav).start_run("d", "G", {})
     for _ in range(3):
         run.next_step(obs("messages_list_3.xml"))
@@ -327,15 +327,14 @@ def test_push_file_without_file_var_names_problem(atlas_factory, store):
 
 
 def test_no_double_penalty_in_one_next_step(atlas_factory, store):
-    # unchanged screen fails the policy, then the loop-hinted AI says impossible:
-    # the terminal penalty must not hit the same policy again in that call
+    # unchanged screen fails the policy, then the AI says impossible: the
+    # terminal penalty must not hit the same policy again in that call
     nav = FakeNavigator([list_resp(), resp(impossible_reason="bloqué")])
     run = atlas_factory(nav, max_consecutive_failures=5).start_run("d", "G", {})
     a = run.next_step(obs("messages_list_3.xml"))
-    run.next_step(obs("messages_list_3.xml"))  # unchanged: failure 1, replayed
-    end = run.next_step(obs("messages_list_3.xml"))  # failure 2, loop → impossible
-    assert end.type == "failed" and nav.requests[-1].hint == "loop"
-    assert policy(store, a.screen_id)["failure"] == 2
+    end = run.next_step(obs("messages_list_3.xml"))  # unchanged → AI: impossible
+    assert end.type == "failed" and nav.requests[-1].hint == "screen unchanged"
+    assert policy(store, a.screen_id)["failure"] == 1
 
 
 def test_push_file_non_file_variable_fails(atlas_factory):
@@ -549,3 +548,49 @@ def test_goal_check_hint_keeps_loop_hint(atlas_factory):
     assert nav.requests[-1].hint == GOAL_CHECK_HINT
     run.next_step(obs("conversation_empty.xml"))  # same screen again: loop
     assert nav.requests[-1].hint == f"{GOAL_CHECK_HINT}; loop"
+
+
+# ---- round 3: a policy that just failed on a screen is never replayed there -----
+
+
+def test_completing_last_step_unchanged_asks_ai_once(atlas_factory, store):
+    nav = _terminal_nav(resp("Conversation", goal_reached=True))
+    atlas = atlas_factory(nav)
+    _learn_terminal(atlas)
+    run = _replay_until_sent(atlas)
+    a = run.next_step(obs("conversation_filled.xml"))  # Send did nothing
+    assert len(nav.requests) == 3 and nav.requests[-1].hint == "screen unchanged"
+    assert a.type == "done" and a.source == "ai"
+    served = [s["action"]["type"] for s in store.run_steps(run.id)]
+    assert served == ["type_text", "tap", "done"]  # type not re-served
+
+
+def test_report_failure_on_replayed_step_goes_to_ai(atlas_factory):
+    nav = FakeNavigator([list_resp(), list_resp()])
+    atlas = atlas_factory(nav)
+    learn = atlas.start_run("d", "G", {})
+    learn.next_step(obs("messages_list_3.xml"))
+    learn.finish("aborted")
+    run = atlas.start_run("d", "G", {})
+    assert run.next_step(obs("messages_list_3.xml")).source == "atlas"
+    run.report(Outcome(ok=False, error="tap refused"))
+    b = run.next_step(obs("messages_list_3.xml"))
+    assert b.source == "ai" and len(nav.requests) == 2
+    assert nav.requests[-1].hint == "execution failed: tap refused"
+
+
+def test_failed_obstacle_while_expecting_tells_ai(atlas_factory):
+    later = idx_of("popup_rate_app.xml", rid="button2")
+    obstacle = resp("Noter", actions=[ai_tap(later)], is_obstacle=True)
+    nav = _terminal_nav(obstacle, resp("Noter", goal_reached=True))
+    atlas = atlas_factory(nav)
+    _learn_terminal(atlas)
+    learn_popup = atlas.start_run("d", "Autre", {})
+    learn_popup.next_step(obs("popup_rate_app.xml"))
+    learn_popup.finish("aborted")
+    run = _replay_until_sent(atlas)
+    assert run.next_step(obs("popup_rate_app.xml")).source == "atlas"
+    run.report(Outcome(ok=True))
+    run.next_step(obs("popup_rate_app.xml"))  # the tap did nothing
+    assert len(nav.requests) == 4
+    assert nav.requests[-1].hint == f"{GOAL_CHECK_HINT}; screen unchanged"
