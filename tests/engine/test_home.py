@@ -1,6 +1,5 @@
-"""Task 18: a reliable app home screen (AI flag, cold launch, navigate home)."""
+"""Task 18: app home flag (informational); task 19: navigate home = cold start."""
 
-import pytest
 from helpers import ai_tap, idx_of, obs, resp
 
 from adb_atlas import Atlas, AtlasConfig, Outcome
@@ -146,102 +145,141 @@ def test_default_root_ranks_home_screens_by_hits_then_id():
     assert default_root([rec(1), rec(2)], []) == 1
 
 
-# ---- navigate home ----------------------------------------------------------------
+# ---- navigate home = cold start (task 19) -----------------------------------------
 
 
-def test_navigate_home_from_conversation_without_back_edge_cold_launches(store):
-    lst = register(store, "LIST", home=True)
-    register(store, "CONV")
+def types(store, run_id) -> list[str]:
+    return [s["action"]["type"] for s in store.run_steps(run_id)]
+
+
+def dismiss_policy(store, screen_id: int, step: RecipeStep | None = None) -> None:
+    policy = store.save_policy(
+        scope="global",
+        goal=None,
+        screen_id=screen_id,
+        recipe=[step or RecipeStep(type="back")],
+    )
+    store.confirm_policies([policy.id])
+
+
+def test_navigate_home_from_conversation_cold_starts_then_done(store):
+    register(store, "CONV")  # no screen flagged home, no edge: not needed
     atlas, nav = nav_atlas(store)
     nr = atlas.navigate_home("d", PKG)
-    assert nr.target_screen_id == lst
+    assert nr.target_screen_id is None
     a = nr.next_step(o("CONV"))
     assert a.type == "launch_app" and a.package == PKG and a.cold is True
     assert a.source == "atlas"
     nr.report(Outcome(ok=True))
-    done = nr.next_step(o("LIST"))
+    done = nr.next_step(o("LIST"))  # unknown screen of the app: done
     assert done.type == "done" and nr.status == "done"
     assert nav.requests == []
     steps = store.run_steps(nr.id)
     assert [s["action"]["type"] for s in steps] == ["launch_app", "done"]
     assert steps[0]["action"]["cold"] is True  # masked action keeps it
+    row = next(r for r in store.recent_runs() if r["id"] == nr.id)
+    assert row["goal"] == f"navigate:home:{PKG}" and row["status"] == "done"
 
 
-def test_navigate_home_with_back_edge_goes_back(store):
+def test_navigate_home_needs_no_known_screen(store):
+    atlas, nav = nav_atlas(store)
+    nr = atlas.navigate_home("d", "com.none")  # never seen: no error
+    assert nr.next_step(o("LIST", package="com.other")).cold is True
+    nr.report(Outcome(ok=True))
+    assert nr.next_step(o("LIST", package="com.none")).type == "done"
+    assert nav.requests == []
+
+
+def test_navigate_home_from_another_app(store):
+    register(store, "POPUP", package="com.other")
+    atlas, _ = nav_atlas(store)
+    nr = atlas.navigate_home("d", PKG)
+    a = nr.next_step(o("POPUP", package="com.other"))
+    assert a.type == "launch_app" and a.cold is True and a.package == PKG
+    nr.report(Outcome(ok=True))
+    assert nr.next_step(o("CONV")).type == "done"  # any non-obstacle app screen
+
+
+def test_navigate_home_always_cold_starts_first(store):
     lst = register(store, "LIST", home=True)
     conv = register(store, "CONV")
     store.record_transition(conv, lst, "g", RecipeStep(type="back"))
     atlas, _ = nav_atlas(store)
     nr = atlas.navigate_home("d", PKG)
-    a = nr.next_step(o("CONV"))
-    assert a.type == "back" and a.cold is False
+    assert nr.next_step(o("LIST")).type == "launch_app"  # home = cold start
     nr.report(Outcome(ok=True))
     assert nr.next_step(o("LIST")).type == "done"
-
-
-def test_navigate_home_already_there(store):
-    register(store, "LIST", home=True)
-    atlas, _ = nav_atlas(store)
-    assert atlas.navigate_home("d", PKG).next_step(o("LIST")).type == "done"
-
-
-def test_navigate_home_cold_launches_from_unknown_or_other_app(store):
-    register(store, "LIST", home=True)
-    atlas, _ = nav_atlas(store)
-    nr = atlas.navigate_home("d", PKG)
-    a = nr.next_step(o("CONV"))  # never seen
-    assert a.type == "launch_app" and a.cold is True
-    nr.report(Outcome(ok=True))
-    assert nr.next_step(o("LIST")).type == "done"
-
-    register(store, "POPUP", package="com.other")
     nr2 = atlas.navigate_home("d", PKG)
-    a2 = nr2.next_step(o("POPUP", package="com.other"))
-    assert a2.type == "launch_app" and a2.cold is True and a2.package == PKG
+    assert nr2.next_step(o("CONV")).type == "launch_app"  # never the back edge
 
 
-def test_navigate_home_cold_launch_only_once(store):
-    register(store, "LIST", home=True)
-    register(store, "CONV")
-    atlas, _ = nav_atlas(store)
+def test_navigate_home_dismisses_startup_popup_then_done(store):
+    pop = register(store, "POPUP", obstacle=True)
+    dismiss_policy(store, pop)
+    atlas, nav = nav_atlas(store)
     nr = atlas.navigate_home("d", PKG)
     assert nr.next_step(o("CONV")).type == "launch_app"
     nr.report(Outcome(ok=True))
-    failed = nr.next_step(o("CONV"))  # the app resumed anyway
+    a = nr.next_step(o("POPUP"))  # a startup popup after the cold start
+    assert a.type == "back" and a.reason.endswith("obstacle step 1/1")
+    nr.report(Outcome(ok=True))
+    assert nr.next_step(o("LIST")).type == "done"
+    assert types(store, nr.id) == ["launch_app", "back", "done"]
+    assert nav.requests == []
+
+
+def test_navigate_home_dismisses_other_package_obstacle_after_cold_start(store):
+    pop = register(store, "POPUP", package="com.android.permission", obstacle=True)
+    dismiss_policy(store, pop)
+    atlas, _ = nav_atlas(store)
+    nr = atlas.navigate_home("d", PKG)
+    assert nr.next_step(o("CONV")).type == "launch_app"  # the one cold launch
+    nr.report(Outcome(ok=True))
+    a = nr.next_step(o("POPUP", package="com.android.permission"))
+    assert a.type == "back" and a.reason.endswith("obstacle step 1/1")
+    nr.report(Outcome(ok=True))
+    assert nr.next_step(o("LIST")).type == "done"
+    assert types(store, nr.id) == ["launch_app", "back", "done"]
+
+
+def test_navigate_home_cold_launch_only_once_then_fails_in_another_app(store):
+    atlas, _ = nav_atlas(store, loop_threshold=3)
+    nr = atlas.navigate_home("d", PKG)
+    other = o("POPUP", package="com.other")
+    assert nr.next_step(other).type == "launch_app"
+    nr.report(Outcome(ok=True))
+    assert nr.next_step(other).type == "wait"  # the app may still be starting
+    nr.report(Outcome(ok=True))
+    assert nr.next_step(other).type == "wait"
+    nr.report(Outcome(ok=True))
+    failed = nr.next_step(other)
     assert failed.type == "failed" and failed.reason == "home not reached"
     assert nr.status == "failed"
+    assert types(store, nr.id).count("launch_app") == 1
 
 
-def test_navigate_home_after_cold_launch_unknown_screen_fails(store):
-    register(store, "LIST", home=True)
-    atlas, _ = nav_atlas(store)
+def test_navigate_home_still_an_obstacle_fails(store):
+    pop = register(store, "POPUP", obstacle=True)  # no dismissal recipe known
+    atlas, _ = nav_atlas(store, loop_threshold=2)
     nr = atlas.navigate_home("d", PKG)
     assert nr.next_step(o("CONV")).type == "launch_app"
     nr.report(Outcome(ok=True))
-    failed = nr.next_step(o("CONV"))
+    assert nr.next_step(o("POPUP")).type == "wait"
+    nr.report(Outcome(ok=True))
+    failed = nr.next_step(o("POPUP"))
     assert failed.type == "failed" and failed.reason == "home not reached"
+    assert pop
 
 
-def test_navigate_home_after_cold_launch_may_follow_the_graph(store):
-    lst = register(store, "LIST", home=True)
-    conv = register(store, "CONV")
-    popup = register(store, "POPUP")
-    store.record_transition(popup, lst, "g", RecipeStep(type="back"))
-    atlas, _ = nav_atlas(store)
+def test_navigate_home_never_serves_a_non_dismissal_obstacle_recipe(store):
+    pop = register(store, "POPUP", obstacle=True)
+    typing = RecipeStep(type="type_text", rel_point=(0.5, 0.5), text_template="x")
+    dismiss_policy(store, pop, typing)
+    atlas, _ = nav_atlas(store, loop_threshold=2)
     nr = atlas.navigate_home("d", PKG)
-    assert nr.next_step(o("CONV")).type == "launch_app"
+    nr.next_step(o("CONV"))
     nr.report(Outcome(ok=True))
-    a = nr.next_step(o("POPUP"))  # e.g. a start popup after a cold start
-    assert a.type == "back"
-    nr.report(Outcome(ok=True))
-    assert nr.next_step(o("LIST")).type == "done"
-    assert conv  # (registered, no edge)
-
-
-def test_navigate_home_without_known_screen_raises(store):
-    atlas, _ = nav_atlas(store)
-    with pytest.raises(ValueError, match="no known screen"):
-        atlas.navigate_home("d", "com.none")
+    assert nr.next_step(o("POPUP")).type == "wait"
 
 
 def test_plain_navigate_never_cold_launches(store):
@@ -344,27 +382,3 @@ def test_existing_flag_on_instance_screen_is_ignored(store):
     fx = store.goal_side_effect_steps(PKG)
     roots = build_tree(screens, transitions, instance_screens=fx.instance_screens)
     assert roots[0].screen_id == lst
-
-
-def test_home_navigation_dismisses_other_package_obstacle_before_cold_launch(store):
-    lst = register(store, "LIST", home=True)
-    register(store, "CONV")
-    pop = register(store, "POPUP", package="com.android.permission", obstacle=True)
-    policy = store.save_policy(
-        scope="global",
-        goal=None,
-        screen_id=pop,
-        recipe=[RecipeStep(type="back")],
-    )
-    store.confirm_policies([policy.id])
-    atlas, _ = nav_atlas(store)
-    nr = atlas.navigate_home("d", PKG)
-    assert nr.next_step(o("CONV")).type == "launch_app"  # the one cold launch
-    nr.report(Outcome(ok=True))
-    a = nr.next_step(o("POPUP", package="com.android.permission"))
-    assert a.type == "back" and a.reason.endswith("obstacle step 1/1")
-    nr.report(Outcome(ok=True))
-    done = nr.next_step(o("LIST"))
-    assert done.type == "done" and nr.target_screen_id == lst
-    types = [s["action"]["type"] for s in store.run_steps(nr.id)]
-    assert types == ["launch_app", "back", "done"]

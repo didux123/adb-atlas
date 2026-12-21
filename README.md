@@ -213,7 +213,7 @@ while True:
 
 - Les recettes sont rangées **par écran** et **par modèle de but** : clé = (modèle de but, écran). D'où l'importance d'un `goal` stable (« Envoyer {message} à {contact} », pas « Envoyer Salut à Paul »).
 - Plusieurs actions sur un même écran (taper le message, puis Envoyer) sont apprises ensemble ; l'état de l'écran (champ vide ou rempli, bouton actif ou non) est pris en compte pour ne pas rejouer la même action en boucle.
-- Les popups sont apprises comme **obstacles globaux** : franchies quel que soit le but.
+- Les popups sont apprises comme **obstacles globaux** : franchies quel que soit le but. Une recette d'obstacle ne fait que **fermer** : 1 ou 2 étapes parmi tap, appui long, retour, attendre. Une réponse de l'IA « obstacle » qui fait autre chose (saisir, lancer une app, défiler, plus de 2 étapes) est apprise comme recette du but, pas comme obstacle (le journal des appels IA le note). Si l'IA, consultée sur un écran d'obstacle (par exemple la popup vient de disparaître mais l'écran est encore reconnu comme elle), répond une action du but, cette réponse est servie une fois et n'est jamais ajoutée à la recette de l'obstacle.
 - La reconnaissance ignore les textes affichés (donc la langue) : changer la langue du téléphone ne duplique pas les écrans.
 - Au rejeu, si l'élément visé est hors de l'écran, Atlas fait défiler (swipe) jusqu'à ce qu'il apparaisse. Un sélecteur dont le texte a été appris dans la même langue que celle du téléphone vise **exactement** cet élément : si ce texte n'est pas à l'écran, Atlas ne tape jamais une autre ligne de la liste « par défaut » (il fait défiler ou redemande à l'IA).
 - **Règle de rejeu** (conception §5.4) : une recette n'est rejouée sans IA que si elle a **plus de succès que d'échecs récents** (échecs consécutifs depuis le dernier succès), ou si elle a été créée ou modifiée pendant l'exécution en cours. Une recette est comptée en succès quand l'exécution qui l'a exécutée se termine en `done` ou en `aborted` ; une exécution `failed` ne valide rien. Conséquence : ce qu'une exécution `failed` a appris n'est **pas** rejoué la fois suivante, l'IA est reconsultée ; ce qu'une exécution `done` ou `aborted` a confirmé est rejoué. Même règle pour les obstacles globaux, y compris pendant la navigation par le graphe.
@@ -295,7 +295,7 @@ Atlas met à jour la fiche (`installed_apps`, `device_info`) et transmet la rép
 
 ## Navigation par le graphe (sans IA)
 
-Quand le téléphone est quelque part dans une app connue et que vous voulez rejoindre un écran déjà vu (par exemple revenir à l'accueil de l'app après un but), Atlas suit les transitions enregistrées, **sans aucun appel IA** :
+Pour revenir à l'accueil d'une app, ou rejoindre un écran déjà vu, Atlas n'appelle **jamais l'IA** :
 
 ```python
 nav = atlas.navigate_home("emulator-5554", "com.google.android.apps.messaging")  # NavigationRun
@@ -314,19 +314,27 @@ screens = atlas.find_screens("com.google.android.apps.messaging", "conversation"
 
 En ligne de commande : `atlas navigate --device SERIAL --home --app PACKAGE` ou `--to ID_ECRAN` (les ids se lisent sur la page web).
 
-Règles de sécurité : seules les arêtes **sans effet de bord** sont suivies. La navigation ne rejoue jamais le dernier tap d'un but, la validation d'un formulaire, ni un tap qui entre dans l'écran final d'un but. Elle peut donc répondre `failed` (« no known path ») plutôt que prendre un risque. Elle n'utilise ni saisie, ni fichier, ni variable manquante. Elle n'entre jamais dans un **écran propre à une instance** (l'écran de recette d'un but dont la recette a des modèles d'instance, par exemple une conversation) : sans variables, elle ne saurait pas quelle conversation elle ouvre ; un tel écran n'est donc jamais une cible atteignable par le graphe. Son **écran terminal** (par exemple la liste des conversations après un envoi) reste atteignable : `navigate --home` fonctionne après un but de messagerie. Les recettes d'**obstacles globaux** apprises (fermer une popup) peuvent en revanche être rejouées pendant la navigation.
+Règles de sécurité de la navigation vers un écran (`navigate`) : seules les arêtes **sans effet de bord** sont suivies. La navigation ne rejoue jamais le dernier tap d'un but, la validation d'un formulaire, ni un tap qui entre dans l'écran final d'un but. Elle peut donc répondre `failed` (« no known path ») plutôt que prendre un risque. Elle n'utilise ni saisie, ni fichier, ni variable manquante. Elle n'entre jamais dans un **écran propre à une instance** (l'écran de recette d'un but dont la recette a des modèles d'instance, par exemple une conversation) : sans variables, elle ne saurait pas quelle conversation elle ouvre ; un tel écran n'est donc jamais une cible atteignable par le graphe. Son **écran terminal** (par exemple la liste des conversations après un envoi) reste atteignable par le graphe. Les recettes d'**obstacles globaux** apprises (fermer une popup) peuvent en revanche être rejouées pendant la navigation.
 
 Exemple d'enchaînement : exécuter un but (`run`), puis `atlas.navigate_home(device, pkg)` pour revenir à l'accueil de l'app avant le but suivant.
 
-### Écran d'accueil d'une app
+### Revenir à l'accueil d'une app
 
-Beaucoup d'apps **reprennent leur dernier écran** au lancement (Messages rouvre la dernière conversation) : l'écran où arrive un `launch_app` n'est donc pas forcément l'accueil. Atlas s'appuie sur l'IA, pour n'importe quelle app :
+**L'accueil, c'est l'app relancée à froid.** `navigate_home` (et `atlas navigate --home --app PACKAGE`) :
+
+1. émet d'abord, **une seule fois** par navigation, un `launch_app` à froid (`action.cold = True`) : l'app est arrêtée puis relancée. **Cela remet l'app à zéro** (un brouillon en cours peut être perdu) ;
+2. ferme ensuite les **obstacles globaux connus** par leur recette (popup de démarrage, dialogue de permission système, demande d'app SMS par défaut) ;
+3. répond `done` dès que l'écran affiché appartient à l'app et n'est pas un obstacle, qu'il soit connu ou non.
+
+Si l'écran reste dans une autre app, ou reste un obstacle impossible à fermer, pendant `loop_threshold` observations, la navigation échoue (« home not reached »). Aucun écran connu n'est nécessaire, et aucun marquage « accueil » n'est utilisé. Le lancement à froid n'existe que pour aller à l'accueil : la navigation vers un autre écran (`navigate`) ne s'en sert jamais, et Atlas n'en décide jamais dans la recette d'un but (une étape `launch_app` apprise garde sa valeur `cold`).
+
+### Marquage « accueil » (informatif)
+
+Le marquage ci-dessous sert seulement à l'affichage (page web, `atlas screens`) ; la navigation ne s'en sert pas.
 
 - à chaque réponse, l'IA dit si l'écran est l'**écran principal de l'app** (`is_app_home` : celui qu'affiche un lancement à froid, liste principale, fil, tableau de bord ; jamais un détail, une conversation, un formulaire ou une popup). L'écran est alors marqué « accueil » (🏠 sur la page web). Ce marquage est **définitif** : un « non » ultérieur de l'IA ne l'enlève pas. Un marquage erroné s'enlève à la main : `atlas screens --app PACKAGE --unset-home ID` (ou `atlas.store.set_screen_home(id_ecran, False)`). Un écran déjà enregistré comme obstacle, ou propre à une instance (une conversation), n'est jamais marqué ; si un écran marqué devient plus tard propre à une instance, son marquage est ignoré (choix de l'accueil, navigation, arbre web) ;
 - **Atlas existants** : les écrans appris avant cette version n'ont aucun marquage. L'ancienne règle (cible des `launch_app`) s'applique tant que l'IA n'a pas revu l'accueil ; une seule exécution d'apprentissage `atlas run --app PACKAGE …` suffit (le lancement à froid montre l'accueil à l'IA), ou `atlas screens --app PACKAGE --set-home ID` ;
 - `atlas.home_screen(pkg)` choisit un écran marqué « accueil » (le plus vu, puis le plus ancien) ; à défaut, la cible la plus fréquente des `launch_app`, puis le premier écran connu. L'arbre de la page web part du même écran.
-
-`navigate_home` (et `atlas navigate --home`) considère comme atteint **tout** écran « accueil » de l'app. Si aucun chemin sûr n'est connu, ou si l'écran courant est inconnu ou dans une autre app, Atlas émet **une seule fois** par navigation un `launch_app` à froid (`action.cold = True`) : **cela remet l'app à zéro** (un brouillon en cours peut être perdu). Un **obstacle global connu** d'un autre package (dialogue de permission système, demande d'app SMS par défaut) est d'abord fermé par sa recette, sans lancement à froid supplémentaire. Ensuite, si l'écran affiché est l'accueil, c'est `done` ; s'il est connu, la navigation continue par le graphe (popup de démarrage par exemple) ; sinon, `failed` (« home not reached »). Le lancement à froid n'existe que pour aller à l'accueil : la navigation vers un autre écran (`navigate`) ne s'en sert jamais, et Atlas n'en décide jamais dans la recette d'un but (une étape `launch_app` apprise garde sa valeur `cold`).
 
 ## Ligne de commande
 
@@ -347,11 +355,11 @@ uv run atlas run --device SERIAL --goal "Envoyer {message} à {contact}" \
 uv run atlas run --device SERIAL --goal "Se connecter" --var login=moi \
     --resolvable "otp_email:otp_email:code reçu par e-mail" --ask
 
-# Rejoindre un écran connu, sans IA
+# Revenir à l'accueil (relance à froid de l'app) ou rejoindre un écran connu, sans IA
 uv run atlas navigate --device SERIAL --home --app com.google.android.apps.messaging
 uv run atlas navigate --device SERIAL --to 42
 
-# Écrans connus d'une app : id, nom, 🏠 accueil, obstacle ; corriger le marquage « accueil »
+# Écrans connus d'une app : id, nom, 🏠 accueil (informatif), obstacle ; corriger le marquage
 uv run atlas screens --app com.google.android.apps.messaging
 uv run atlas screens --app com.google.android.apps.messaging --unset-home 12 --set-home 3
 

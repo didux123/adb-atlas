@@ -12,7 +12,7 @@ from typing import Any
 from adb_atlas.ai.navigator import LiteLLMNavigator
 from adb_atlas.ai.schema import Navigator
 from adb_atlas.contract import DeviceInfo, ResolvableSpec, VariableValue
-from adb_atlas.engine.navigate import NavigationRun, navigation_goal
+from adb_atlas.engine.navigate import NavigationRun, home_goal, navigation_goal
 from adb_atlas.engine.run import Run
 from adb_atlas.engine.serve import mask_variables
 from adb_atlas.knowledge.graph import default_root
@@ -136,10 +136,10 @@ class Atlas:
     # ---- graph navigation (no AI) ----------------------------------------------------
 
     def home_screen(self, package: str) -> int | None:
-        """The app's home (same rule as the web tree): a screen the AI flagged as the
+        """Informational (the web tree's root): a screen the AI flagged as the
         app's main screen (most hits, then lowest id), else the target of its most
         frequent launch_app transition, else its first screen. None if the app is
-        unknown. A wrong flag is cleared with `store.set_screen_home(id, False)`."""
+        unknown. `navigate_home` does not use it (home = cold start)."""
         screens, transitions = self.store.app_graph(package)
         instance = self.store.goal_side_effect_steps(package).instance_screens
         return default_root(screens, transitions, instance)
@@ -160,26 +160,33 @@ class Atlas:
         package: str,
         variables: Mapping[str, VariableValue] | None = None,
     ) -> NavigationRun:
-        """Drive to the app's home screen, without any AI call. Any screen of the app
-        flagged as home counts as reached. When no safe graph path exists, or the
-        current screen is unknown or in another app, it emits ONE cold
-        `launch_app` (force-stop + start: resets the app's state, e.g. a draft).
-        Raises ValueError when the app has no known screen."""
-        target = self.home_screen(package)
-        if target is None:
-            raise ValueError(f"no known screen for {package}")
-        return self.navigate(device_id, target, variables, home_package=package)
+        """Go to the app's home, without any AI call: home = cold start. The
+        first action is ONE cold `launch_app` (force-stop + start: resets the
+        app's state, e.g. a draft); known startup popups are then dismissed by
+        their global recipes, and any other screen of the app (known or not)
+        ends it `done`. No known screen of the app is needed."""
+        values = dict(variables or {})
+        self.store.expire_stale_runs(self.config.run_timeout)
+        run_id = self.store.create_run(
+            device_id, home_goal(package), mask_variables(values)
+        )
+        return NavigationRun(
+            run_id=run_id,
+            device_id=device_id,
+            target=None,
+            variables=values,
+            config=self.config,
+            store=self.store,
+            home_package=package,
+        )
 
     def navigate(
         self,
         device_id: str,
         target_screen_id: int,
         variables: Mapping[str, VariableValue] | None = None,
-        *,
-        home_package: str | None = None,
     ) -> NavigationRun:
-        """Drive to a known screen along recorded transitions, without any AI call.
-        `home_package`: navigation towards that app's home (see navigate_home)."""
+        """Drive to a known screen along recorded transitions, without any AI call."""
         target = self.store.get_screen(target_screen_id)
         if target is None:
             raise ValueError(f"unknown screen {target_screen_id}")
@@ -195,5 +202,4 @@ class Atlas:
             variables=values,
             config=self.config,
             store=self.store,
-            home_package=home_package,
         )

@@ -275,11 +275,12 @@ def test_navigation_stores_device_info(store):
 
 
 def test_navigation_never_replays_a_query():
-    from adb_atlas.engine.navigate import OBSTACLE_TYPES, usable
+    from adb_atlas.engine.navigate import usable
+    from adb_atlas.engine.serve import DISMISS_TYPES
     from adb_atlas.recipe import RecipeStep
 
     assert not usable(RecipeStep(type="query"), {})
-    assert "query" not in OBSTACLE_TYPES
+    assert "query" not in DISMISS_TYPES
 
 
 # ---- review round 1: bounded queries, answers in history, more modes -----------------

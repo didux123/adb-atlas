@@ -1,4 +1,5 @@
-"""Reach a known screen by following the atlas's recorded transitions, without AI.
+"""Reach a known screen by following the atlas's recorded transitions, without AI;
+or go to an app's home by a cold start (task 19).
 
 Read-only on the atlas: only the `runs` / `run_steps` rows of the navigation are
 written (plus the screen hits every observation records).
@@ -35,8 +36,6 @@ if TYPE_CHECKING:
 
 # edge actions navigation may replay: no typing, no file, no variable request
 USABLE_TYPES = frozenset({"tap", "long_press", "back", "swipe", "home", "launch_app"})
-# a global obstacle's recipe may also type (e.g. a "later" field) or wait
-OBSTACLE_TYPES = USABLE_TYPES | {"type_text", "wait"}
 NEEDS_TARGET = frozenset({"tap", "long_press"})
 # the only actions allowed into a goal terminal screen (they never trigger a goal)
 SAFE_INTO_TERMINAL = frozenset({"back", "home", "launch_app"})
@@ -47,6 +46,10 @@ EdgeKey = tuple[int, int, str]
 
 def navigation_goal(target_screen_id: int) -> str:
     return f"navigate:{target_screen_id}"
+
+
+def home_goal(package: str) -> str:
+    return f"navigate:home:{package}"
 
 
 @dataclass(frozen=True)
@@ -149,23 +152,33 @@ def shortest_path(edges: list[Edge], start: int, goal: int) -> list[Edge] | None
 
 
 class NavigationRun:
-    """Same contract as `Run` (next_step / report / finish), never asks the AI."""
+    """Same contract as `Run` (next_step / report / finish), never asks the AI.
+
+    Give `target` (a known screen, reached along recorded transitions) or
+    `home_package` (the app's home: one cold start, then known startup popups
+    dismissed; see `_home_step`)."""
 
     def __init__(
         self,
         *,
         run_id: str,
         device_id: str,
-        target: ScreenRecord,
+        target: ScreenRecord | None,
         variables: Mapping[str, VariableValue],
         config: AtlasConfig,
         store: AtlasStore,
         home_package: str | None = None,
     ) -> None:
+        if (target is None) == (home_package is None):
+            raise ValueError("give exactly one of target or home_package")
         self.id = run_id
         self.device_id = device_id
-        self.target_screen_id = target.id
-        self.goal = navigation_goal(target.id)
+        self.target_screen_id = target.id if target is not None else None
+        self.goal = (
+            navigation_goal(target.id)
+            if target is not None
+            else home_goal(home_package or "")
+        )
         self.status: RunStatus = "running"
         self._target = target
         self._variables: dict[str, VariableValue] = dict(variables)
@@ -181,8 +194,7 @@ class NavigationRun:
         self._state: str | None = None
         self._streak = 0
         self._obstacle: tuple[int, int, int] | None = None  # (policy, screen, pos)
-        # navigation towards this app's home: any of its home screens is reached,
-        # and one cold launch_app is allowed (task 18)
+        # home navigation (task 19): exactly one cold launch_app, first
         self._home_package = home_package
         self._cold_launched = False
 
@@ -193,13 +205,14 @@ class NavigationRun:
         if obs.device_info is not None:
             self._store.upsert_device(self.device_id, obs.device_info)
         ctx = observe(obs, self._store, self._config)
-        reached = (
+        if self._home_package is not None:
+            return self._home_step(ctx, self._home_package)
+        assert self._target is not None
+        if (
             isinstance(ctx, ObsContext)
             and ctx.screen is not None
-            and (ctx.screen.id == self._target.id or self._is_home(ctx.screen))
-        )
-        if reached:  # even on the last allowed step
-            assert isinstance(ctx, ObsContext) and ctx.screen is not None
+            and ctx.screen.id == self._target.id
+        ):  # even on the last allowed step
             return self._terminal("done", f"reached {ctx.screen.name}", ctx)
         if self._steps >= self._config.max_steps:
             current = ctx if isinstance(ctx, ObsContext) else None
@@ -209,16 +222,6 @@ class NavigationRun:
         self._drop_ineffective(ctx)
         self._track(ctx)
         screen = ctx.screen
-        if self._home_package is not None and (
-            screen is None or screen.package != self._home_package
-        ):  # unknown screen or another app: only a fresh start leads home, but a
-            # known global obstacle (permission dialog, default-SMS prompt) of any
-            # package is dismissed first
-            if screen is not None and self._streak < self._config.loop_threshold:
-                action = self._obstacle_step(ctx, screen)
-                if action is not None:
-                    return action
-            return self._cold_launch(ctx)
         if screen is None:
             return self._terminal("failed", "unknown screen: no AI in navigation", ctx)
         if self._streak >= self._config.loop_threshold:
@@ -299,12 +302,40 @@ class NavigationRun:
         ]
         return names, edges
 
+    def _home_step(self, ctx: ObsContext | str, package: str) -> Action:
+        """Home = cold start (task 19): the first action force-stops and restarts
+        the app, which then opens on its main screen. Known global obstacles
+        (startup popups, permission dialogs of any package) are then dismissed
+        by their recipes; any other screen of the app, known or not, is home.
+        Still another app, or an obstacle with nothing to serve, for
+        `loop_threshold` observations: failed "home not reached"."""
+        current = ctx if isinstance(ctx, ObsContext) else None
+        if not self._cold_launched:
+            return self._cold_launch(current, package)
+        if self._steps >= self._config.max_steps:
+            return self._terminal("failed", "max_steps", current)
+        if isinstance(ctx, str):  # invalid dump or loading
+            return self._emit(Action(type="wait", source="atlas", reason=ctx))
+        self._track(ctx)
+        screen = ctx.screen
+        obstacle = screen is not None and screen.is_obstacle
+        if not obstacle and ctx.obs.package == package:
+            name = screen.name if screen is not None else package
+            return self._terminal("done", f"home: {name}", ctx)
+        if self._streak >= self._config.loop_threshold:
+            return self._terminal("failed", "home not reached", ctx)
+        if screen is not None and obstacle:
+            action = self._obstacle_step(ctx, screen)
+            if action is not None:
+                return action
+        reason = f"waiting for {package}" if not obstacle else "obstacle"
+        return self._emit(Action(type="wait", source="atlas", reason=reason), ctx)
+
     def _plan_step(self, ctx: ObsContext, screen: ScreenRecord) -> Action:
+        assert self._target is not None
         names, edges = self._graph(screen)
         while True:  # each pass drops one edge: bounded by the edge count
             path = shortest_path(edges, screen.id, self._target.id)
-            if not path and self._home_package is not None:
-                return self._cold_launch(ctx)
             if not path:
                 return self._terminal(
                     "failed",
@@ -324,40 +355,29 @@ class NavigationRun:
             self._dropped.add(edge.key)
             edges = [e for e in edges if e.key != edge.key]
 
-    def _is_home(self, screen: ScreenRecord) -> bool:
-        """A home screen of the app; a flag on an instance screen never counts."""
-        if not (
-            self._home_package is not None
-            and screen.is_home
-            and screen.package == self._home_package
-        ):
-            return False
-        fx = self._store.goal_side_effect_steps(self._home_package)
-        return screen.id not in fx.instance_screens
-
-    def _cold_launch(self, ctx: ObsContext) -> Action:
-        """Force-stop and restart the app (home navigation only, at most once per
+    def _cold_launch(self, ctx: ObsContext | None, package: str) -> Action:
+        """Force-stop and restart the app (home navigation only, once per
         navigation): it then opens on its main screen. Resets the app's state."""
-        assert self._home_package is not None
-        if self._cold_launched:
-            return self._terminal("failed", "home not reached", ctx)
         self._cold_launched = True
         action = Action(
             type="launch_app",
-            package=self._home_package,
+            package=package,
             cold=True,
             source="atlas",
-            screen_id=ctx.screen_id,
-            reason=f"navigate: cold start of {self._home_package} (no safe path home)",
+            screen_id=ctx.screen_id if ctx else None,
+            reason=f"navigate home: cold start of {package}",
         )
         return self._emit(action, ctx)
 
     def _obstacle_step(self, ctx: ObsContext, screen: ScreenRecord) -> Action | None:
-        """Next step of the screen's global obstacle policy, if any is servable."""
+        """Next step of the screen's global obstacle policy, if any is servable:
+        proven, and only dismissing (task 19)."""
         if not screen.is_obstacle:
             return None
         policy = self._store.get_policy(self.goal, screen.id, scope="global")
-        if policy is None or not policy.recipe or not serve.proven(policy):
+        if policy is None or not serve.dismissal_only(policy.recipe):
+            return None
+        if not serve.proven(policy):
             return None  # unproven (spec §5.4): the graph only
         pos = 0
         if self._obstacle is not None and self._obstacle[:2] == (policy.id, screen.id):
@@ -365,8 +385,6 @@ class NavigationRun:
         if pos >= len(policy.recipe):  # recipe done, still here: use the graph
             return None
         step = policy.recipe[pos]
-        if step.type not in OBSTACLE_TYPES:
-            return None
         ok, target = self._resolve(step, ctx)
         if not ok:
             return None

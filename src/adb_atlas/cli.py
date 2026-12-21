@@ -347,8 +347,8 @@ def navigate(
         bool,
         typer.Option(
             "--home",
-            help="Go to the app's home screen (needs --app); may force-stop and "
-            "restart the app once when no safe path is known",
+            help="Go to the app's home (needs --app): force-stops and restarts "
+            "the app (cold start, resets its state), then closes known popups",
         ),
     ] = False,
     app_package: Annotated[
@@ -373,9 +373,9 @@ def navigate(
     try:
         if to is not None:
             run_ = atlas.navigate(device, to)
-        else:  # may cold-launch the app once (resets its state)
+        else:  # one cold start of the app (resets its state)
             run_ = atlas.navigate_home(device, app_package or "")
-    except ValueError as e:  # unknown screen id / app without any known screen
+    except ValueError as e:  # unknown screen id
         typer.echo(f"error: {e}", err=True)
         raise typer.Exit(1) from None
     code = _drive(run_, make_driver(device), {}, verbose)

@@ -381,9 +381,7 @@ class StubNavAtlas(StubAtlas):
         return self.home
 
     def navigate_home(self, device_id, package, variables=None):
-        if self.home is None:
-            raise ValueError(f"no known screen for {package}")
-        self.navigated = (device_id, self.home)
+        self.navigated = (device_id, "home")
         self.home_package = package
         return self.run
 
@@ -424,19 +422,16 @@ def test_navigate_to_screen(nav_stubs):
     assert atlas.started is None  # never a goal run
 
 
-def test_navigate_home_uses_home_screen(nav_stubs):
-    atlas, _run, _ = nav_stubs([act("done")], home=3)
+def test_navigate_home_calls_navigate_home(nav_stubs):
+    atlas, _run, _ = nav_stubs([act("done")])  # no known home screen needed
     assert nav_invoke("--home", "--app", "com.x").exit_code == 0
-    assert atlas.navigated == ("S", 3) and atlas.home_package == "com.x"
+    assert atlas.navigated == ("S", "home") and atlas.home_package == "com.x"
 
 
 def test_navigate_failures(nav_stubs):
     _, run, _ = nav_stubs([act("failed", reason="no known path from A to B")])
     r = nav_invoke("--to", "1")
     assert r.exit_code == 1 and run.finished == "failed" and "no known path" in r.output
-    nav_stubs([], home=None)
-    r = nav_invoke("--home", "--app", "com.none")
-    assert r.exit_code == 1 and "no known screen" in r.output
     nav_stubs([])
     r = nav_invoke("--to", "404")
     assert r.exit_code == 1 and "unknown screen 404" in r.output
@@ -460,6 +455,7 @@ def test_navigate_bad_arguments(nav_stubs):
 
 
 def test_navigate_home_full_loop(monkeypatch, store):
+    """Home = cold start: from a conversation, never the back edge; no AI."""
     from fake_device import FakeDevice
 
     from adb_atlas.drivers.adb import AdbDriver
@@ -486,12 +482,11 @@ def test_navigate_home_full_loop(monkeypatch, store):
     )
     from adb_atlas.contract import Observation
 
+    pkg = "com.google.android.apps.messaging"
+
     def ob(name):
         return Observation(
-            ui_dump=dump(name),
-            package="com.google.android.apps.messaging",
-            activity=".Conv",
-            screen_size=(1080, 2400),
+            ui_dump=dump(name), package=pkg, activity=".Conv", screen_size=(1080, 2400)
         )
 
     learner = Atlas(AtlasConfig(db_url=store.db_url), navigator=learn, store=store)
@@ -499,7 +494,7 @@ def test_navigate_home_full_loop(monkeypatch, store):
     assert r1.next_step(ob("messages_list_3.xml")).type == "tap"
     r1.report(Outcome(ok=True))
     assert r1.next_step(ob("conversation_empty.xml")).type == "done"
-    screens, _ = store.app_graph("com.google.android.apps.messaging")
+    screens, _ = store.app_graph(pkg)
     ids = {s.name: s.id for s in screens}
     store.record_transition(
         ids["Conversation"], ids["Liste"], "other", RecipeStep(type="back")
@@ -509,19 +504,19 @@ def test_navigate_home_full_loop(monkeypatch, store):
     atlas = Atlas(AtlasConfig(db_url=store.db_url), navigator=nav, store=store)
 
     class Phone(FakeDevice):
-        backed = False
+        cold = False
 
         def dump_hierarchy(self):
             return dump(
-                "messages_list_3.xml" if self.backed else "conversation_empty.xml"
+                "messages_list_3.xml" if self.cold else "conversation_empty.xml"
             )
 
         def app_current(self):
-            return {"package": "com.google.android.apps.messaging", "activity": ".Conv"}
+            return {"package": pkg, "activity": ".Conv"}
 
-        def press(self, key):
-            super().press(key)
-            self.backed = key == "back"
+        def app_start(self, p, stop=False):
+            super().app_start(p, stop=stop)
+            self.cold = self.cold or stop
 
     phone = Phone()
     monkeypatch.setattr(cli_mod, "make_atlas", lambda max_steps=None: atlas)
@@ -530,21 +525,12 @@ def test_navigate_home_full_loop(monkeypatch, store):
         "make_driver",
         lambda serial: AdbDriver(serial, device=phone, sleep=lambda s: None),
     )
-    r = runner.invoke(
-        app,
-        [
-            "navigate",
-            "--device",
-            "S",
-            "--home",
-            "--app",
-            "com.google.android.apps.messaging",
-        ],
-    )
+    r = runner.invoke(app, ["navigate", "--device", "S", "--home", "--app", pkg])
     assert r.exit_code == 0, r.output
-    assert ("press", "back") in phone.calls and "done" in r.output
+    assert ("app_start", pkg, "stop") in phone.calls and "done" in r.output
+    assert ("press", "back") not in phone.calls
     assert nav.requests == []
-    goal = f"navigate:{ids['Liste']}"
+    goal = f"navigate:home:{pkg}"
     assert [r["status"] for r in store.recent_runs() if r["goal"] == goal] == ["done"]
 
 
