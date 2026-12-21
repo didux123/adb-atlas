@@ -161,7 +161,7 @@ Atlas trouve et apprend le chemin ; **il ne juge pas si une action est risquée*
 | `swipe` | glisser dans `action.direction` = **la direction que prend le DOIGT** (`"up"` fait défiler vers les éléments plus bas). Atlas redemande un swipe tant que la cible n'est pas visible (jusqu'à `max_scrolls`) |
 | `back` | touche Retour |
 | `home` | touche Accueil |
-| `launch_app` | lancer `action.package` |
+| `launch_app` | lancer `action.package`. Si `action.cold` est vrai : **forcer l'arrêt de l'app puis la lancer** (uiautomator2 `app_start(pkg, stop=True)`, ou `am force-stop <pkg>` puis lancement), pour qu'elle s'ouvre sur son écran principal et non sur le dernier écran qu'elle reprendrait |
 | `wait` | dormir environ 1 s puis ré-observer (chargement, écran invalide) ; ne pas considérer comme une erreur |
 | `push_file` | copier `action.file_path` sur le téléphone (ex. `/sdcard/Pictures/…`) **et déclencher l'indexation média**, pour que la photo apparaisse **en premier** dans le sélecteur. La recette apprise dit alors « premier élément », valable quel que soit le fichier |
 | `query` | une **question au téléphone**, en liste fermée (`action.query`) : exécuter puis répondre avec `run.report(Outcome(ok=True, data=…))`, voir « Fiche appareil » ; ne change pas l'écran |
@@ -298,8 +298,9 @@ Atlas met à jour la fiche (`installed_apps`, `device_info`) et transmet la rép
 Quand le téléphone est quelque part dans une app connue et que vous voulez rejoindre un écran déjà vu (par exemple revenir à l'accueil de l'app après un but), Atlas suit les transitions enregistrées, **sans aucun appel IA** :
 
 ```python
-home = atlas.home_screen("com.google.android.apps.messaging")   # id de l'écran d'accueil, ou None
-nav = atlas.navigate("emulator-5554", home)                    # NavigationRun
+nav = atlas.navigate_home("emulator-5554", "com.google.android.apps.messaging")  # NavigationRun
+# ou vers n'importe quel écran connu :
+# nav = atlas.navigate("emulator-5554", id_ecran)
 
 while True:
     action = nav.next_step(observation())      # même contrat que Run : next_step / report / finish
@@ -315,7 +316,16 @@ En ligne de commande : `atlas navigate --device SERIAL --home --app PACKAGE` ou 
 
 Règles de sécurité : seules les arêtes **sans effet de bord** sont suivies. La navigation ne rejoue jamais le dernier tap d'un but, la validation d'un formulaire, ni un tap qui entre dans l'écran final d'un but. Elle peut donc répondre `failed` (« no known path ») plutôt que prendre un risque. Elle n'utilise ni saisie, ni fichier, ni variable manquante. Elle n'entre jamais dans un **écran propre à une instance** (l'écran de recette d'un but dont la recette a des modèles d'instance, par exemple une conversation) : sans variables, elle ne saurait pas quelle conversation elle ouvre ; un tel écran n'est donc jamais une cible atteignable par le graphe. Son **écran terminal** (par exemple la liste des conversations après un envoi) reste atteignable : `navigate --home` fonctionne après un but de messagerie. Les recettes d'**obstacles globaux** apprises (fermer une popup) peuvent en revanche être rejouées pendant la navigation.
 
-Exemple d'enchaînement : exécuter un but (`run`), puis `atlas.navigate(device, atlas.home_screen(pkg))` pour revenir à l'accueil de l'app avant le but suivant.
+Exemple d'enchaînement : exécuter un but (`run`), puis `atlas.navigate_home(device, pkg)` pour revenir à l'accueil de l'app avant le but suivant.
+
+### Écran d'accueil d'une app
+
+Beaucoup d'apps **reprennent leur dernier écran** au lancement (Messages rouvre la dernière conversation) : l'écran où arrive un `launch_app` n'est donc pas forcément l'accueil. Atlas s'appuie sur l'IA, pour n'importe quelle app :
+
+- à chaque réponse, l'IA dit si l'écran est l'**écran principal de l'app** (`is_app_home` : celui qu'affiche un lancement à froid, liste principale, fil, tableau de bord ; jamais un détail, une conversation, un formulaire ou une popup). L'écran est alors marqué « accueil » (🏠 sur la page web). Ce marquage est **définitif** : un « non » ultérieur de l'IA ne l'enlève pas. Un marquage erroné s'enlève à la main : `atlas.store.set_screen_home(id_ecran, False)`. Un obstacle ou un écran propre à une instance n'est jamais marqué ;
+- `atlas.home_screen(pkg)` choisit un écran marqué « accueil » (le plus vu, puis le plus ancien) ; à défaut, la cible la plus fréquente des `launch_app`, puis le premier écran connu. L'arbre de la page web part du même écran.
+
+`navigate_home` (et `atlas navigate --home`) considère comme atteint **tout** écran « accueil » de l'app. Si aucun chemin sûr n'est connu, ou si l'écran courant est inconnu ou dans une autre app, Atlas émet **une seule fois** par navigation un `launch_app` à froid (`action.cold = True`) : **cela remet l'app à zéro** (un brouillon en cours peut être perdu). Ensuite, si l'écran affiché est l'accueil, c'est `done` ; s'il est connu, la navigation continue par le graphe (popup de démarrage par exemple) ; sinon, `failed` (« home not reached »). Le lancement à froid n'existe que pour aller à l'accueil : la navigation vers un autre écran (`navigate`) ne s'en sert jamais, et Atlas n'en décide jamais dans la recette d'un but (une étape `launch_app` apprise garde sa valeur `cold`).
 
 ## Ligne de commande
 
@@ -350,7 +360,7 @@ uv run atlas db upgrade     # migrations
 uv run atlas web            # page web en direct
 ```
 
-Options utiles de `run` : `--max-steps N`, `--verbose` (affiche les messages d'erreur et une ligne par appel IA : résultat, durée, indice ; secrets masqués), `--app PACKAGE` (lance l'app avant). `run` et `navigate` envoient la fiche du téléphone avec la première observation, et répondent aux `query` de l'IA. Avec `--ask`, une variable manquante est demandée dans le terminal (secret jamais affiché), puis l'exécution continue ; sans `--ask` (ou sans réponse), elle s'arrête avec le code 2. Codes de sortie : 0 réussi, 1 échec, 2 variable manquante, 130 Ctrl-C. Une erreur inattendue (exception du pilote, du téléphone…) termine l'exécution en `failed` (code 1) ; seuls la variable manquante et Ctrl-C la terminent en `aborted`.
+Options utiles de `run` : `--max-steps N`, `--verbose` (affiche les messages d'erreur et une ligne par appel IA : résultat, durée, indice ; secrets masqués), `--app PACKAGE` (lance l'app avant, **à froid** : arrêt forcé puis lancement, pour que l'apprentissage parte de son vrai écran principal ; la ligne affichée est `launch_app PACKAGE (cold)`). `run` et `navigate` envoient la fiche du téléphone avec la première observation, et répondent aux `query` de l'IA. Avec `--ask`, une variable manquante est demandée dans le terminal (secret jamais affiché), puis l'exécution continue ; sans `--ask` (ou sans réponse), elle s'arrête avec le code 2. Codes de sortie : 0 réussi, 1 échec, 2 variable manquante, 130 Ctrl-C. Une erreur inattendue (exception du pilote, du téléphone…) termine l'exécution en `failed` (code 1) ; seuls la variable manquante et Ctrl-C la terminent en `aborted`.
 
 ## Page web
 
