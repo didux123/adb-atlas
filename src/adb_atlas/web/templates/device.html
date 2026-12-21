@@ -1,0 +1,25 @@
+{% extends "base.html" %}
+{% block title %}{{ d.device_id }} — ADB Atlas{% endblock %}
+{% block content %}
+<p><a href="/devices">← Appareils</a></p>
+<h1>{{ d.device_id }}</h1>
+<table>
+<tr><td>Modèle</td><td>{{ d.model or "?" }}</td></tr>
+<tr><td>Fabricant</td><td>{{ d.manufacturer or "?" }}</td></tr>
+<tr><td>Android</td><td>{{ d.android_version or "?" }}</td></tr>
+<tr><td>Langue</td><td>{{ d.locale or "?" }}</td></tr>
+<tr><td>Écran</td><td>{% if d.screen_size %}{{ d.screen_size[0] }} × {{ d.screen_size[1] }}{% else %}?{% endif %}</td></tr>
+<tr><td>Mis à jour</td><td>{{ d.updated_at }}</td></tr>
+</table>
+<h2>Apps lançables{% if d.app_count is not none %} ({{ d.app_count }}){% endif %}</h2>
+{% if d.apps is none %}<p class="muted">Liste inconnue.</p>
+{% elif not d.apps %}<p class="muted">Aucune app.</p>
+{% else %}
+<table>
+<tr><th>Package</th><th>Version</th></tr>
+{% for a in d.apps %}
+<tr><td><code>{{ a.package }}</code></td><td>{{ a.version or "" }}</td></tr>
+{% endfor %}
+</table>
+{% endif %}
+{% endblock %}

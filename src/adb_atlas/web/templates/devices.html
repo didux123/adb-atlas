@@ -1,0 +1,17 @@
+{% extends "base.html" %}
+{% block title %}Appareils — ADB Atlas{% endblock %}
+{% block content %}
+<h1>Appareils</h1>
+{% if devices %}
+<table>
+<tr><th>Appareil</th><th>Modèle</th><th>Android</th><th>Apps</th><th>Mis à jour</th></tr>
+{% for d in devices %}
+<tr><td><a href="/devices/{{ d.device_id | urlencode }}">{{ d.device_id }}</a></td>
+<td>{{ d.manufacturer or "" }} {{ d.model or "?" }}</td>
+<td>{{ d.android_version or "?" }}</td>
+<td>{% if d.app_count is none %}<span class="muted">inconnues</span>{% else %}{{ d.app_count }}{% endif %}</td>
+<td class="muted">{{ d.updated_at }}</td></tr>
+{% endfor %}
+</table>
+{% else %}<p class="muted">Aucun appareil enregistré.</p>{% endif %}
+{% endblock %}

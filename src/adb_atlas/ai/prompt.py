@@ -44,9 +44,18 @@ problem: "loop" = the previous recipe did not move the screen, try something els
 new variables are now available.
 - Required fields per action type: tap / long_press: element_index or rel_point; \
 type_text: element_index + text_template; swipe: direction; launch_app: package; \
-push_file: file_var; need_variable: missing; back / home / wait: nothing.
+push_file: file_var; need_variable: missing; query: query (installed_apps, \
+current_app or device_info); back / home / wait: nothing.
 - swipe "direction" is the direction the FINGER moves: "up" scrolls content to reveal items further down a list/feed; "down" reveals items above (back to top / pull to refresh); "left"/"right" move horizontal pagers and carousels.
 - Use "field_role" to say what a field is for (e.g. recipient, message body).
+- If the target app is not in the foreground, use `launch_app` with a package from \
+Installed apps; never search the home screen/app drawer for an app icon. A package \
+that is not in Installed apps is refused.
+- "query" asks the phone one question from a closed list: "installed_apps", \
+"current_app" (package and activity in the foreground) or "device_info". The answer \
+comes back as "Query result" in the next request. A query must be the only action of \
+your answer. If Installed apps is unknown and you need to open an app, emit a single \
+"query" action with query "installed_apps" first.
 """
 
 
@@ -68,6 +77,20 @@ def _user_text(req: NavigatorRequest) -> str:
     lines += [f"- {h}" for h in req.history] or ["(none)"]
     if req.hint:
         lines += ["", f"Hint: {req.hint}"]
+    lines.append("")
+    if req.installed_apps is None:
+        lines.append(
+            'Installed apps: unknown (you may ask with a "query" action, '
+            'query "installed_apps")'
+        )
+    else:
+        lines.append("Installed apps (launchable packages, for launch_app):")
+        lines += [f"- {pkg}" for pkg in req.installed_apps] or ["(none reported)"]
+        if req.installed_apps_omitted:
+            lines.append(f"({req.installed_apps_omitted} more not shown)")
+    if req.query_result is not None:
+        result = json.dumps(req.query_result, ensure_ascii=False, default=str)
+        lines += ["", f"Query result: {result}"]
     lines += ["", "Elements on screen:"]
     lines += list(req.elements) or ["(none)"]
     return "\n".join(lines)

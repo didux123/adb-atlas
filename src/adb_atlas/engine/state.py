@@ -31,6 +31,17 @@ class Recipe:
 
 
 @dataclass
+class Resume:
+    """An AI consultation answered by a `query`: asked again, in the same mode, on
+    the next observation of the same screen (with the query result)."""
+
+    mode: Literal["ask", "repair", "extend"]
+    ident: str
+    hint: str | None
+    recipe: Recipe | None = None  # repair / extend: the recipe being worked on
+
+
+@dataclass
 class Pending:
     """Last served recipe step, learned from at the next observation."""
 

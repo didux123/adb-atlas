@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any
 
 from adb_atlas.ai.schema import (
     Navigator,
@@ -12,7 +12,7 @@ from adb_atlas.ai.schema import (
 )
 from adb_atlas.contract import Action, VariableValue
 from adb_atlas.engine import serve
-from adb_atlas.engine.state import Ledger, ObsContext, Recipe
+from adb_atlas.engine.state import Ledger, ObsContext, Recipe, Resume
 from adb_atlas.knowledge.store import AtlasStore, ScreenRecord
 from adb_atlas.recipe import RecipeStep
 
@@ -44,6 +44,15 @@ class Discovery:
     _expected_policy: int | None
     _failed_pairs: set[tuple[int, int]]
 
+    if TYPE_CHECKING:  # provided by the Queries mixin
+
+        def _apps_for_ai(self) -> tuple[list[str] | None, int]: ...
+        def _not_installed(self, resp: NavigatorResponse) -> str | None: ...
+        def _take_query_result(self) -> dict[str, Any] | None: ...
+        def _serve_query(
+            self, ctx: ObsContext, resp: NavigatorResponse, query: Any, resume: Resume
+        ) -> Action: ...
+
     def _known_screen(self, ctx: ObsContext, resp: NavigatorResponse) -> ScreenRecord:
         """Store the screen the AI just described, and the transition that led to it."""
         if ctx.screen is None:
@@ -63,12 +72,16 @@ class Discovery:
         return ctx.screen
 
     def _consult(
-        self, ctx: ObsContext, hint: str | None
+        self, ctx: ObsContext, hint: str | None, resume: Resume
     ) -> Action | tuple[NavigatorResponse, list[RecipeStep], serve.Fresh]:
-        """Ask the AI; terminal answers come back as an Action, recipes as steps."""
+        """Ask the AI; terminal answers and queries come back as an Action, recipes
+        as steps. `resume`: how to ask again after a query."""
+        apps = self._apps_for_ai()
+        answer = self._take_query_result()  # used once
+        failure = ""
         for _ in range(2):
             try:
-                resp = self._nav.decide(self._request(ctx, hint))
+                resp = self._nav.decide(self._request(ctx, hint, apps, answer))
             except NavigatorError as exc:
                 return self._terminal("failed", "atlas", str(exc), ctx)
             if resp.is_loading:  # keep the edge that led here for the real screen
@@ -86,12 +99,21 @@ class Discovery:
                     screen = self._known_screen(ctx, resp)
                     self._store.set_terminal_screen(last, screen.id)
                 return self._terminal("done", "ai", "goal reached", ctx)
+            query = next((a for a in resp.actions if a.type == "query"), None)
+            if query is not None:  # information, never learned: only the query
+                return self._serve_query(ctx, resp, query, resume)
+            missing = self._not_installed(resp)
+            if missing is not None:
+                hint = f"package not installed: {missing}"
+                failure = hint
+                continue
             converted = serve.convert_response(resp, ctx, self._variables)
             if isinstance(converted, str):
                 hint = converted
+                failure = f"invalid AI response: {hint}"
                 continue
             return resp, *converted
-        return self._terminal("failed", "atlas", f"invalid AI response: {hint}", ctx)
+        return self._terminal("failed", "atlas", failure, ctx)
 
     def _verify_goal(self, ctx: ObsContext, hint: str | None, looping: bool) -> Action:
         """A goal-completing recipe ended: Atlas, not the caller, decides done.
@@ -114,8 +136,18 @@ class Discovery:
             ctx, f"{GOAL_CHECK_HINT}; {extra}" if extra else GOAL_CHECK_HINT
         )
 
+    def _resume_query(self, ctx: ObsContext, resume: Resume) -> Action:
+        """Ask the AI again as before the query (the answer now in the request)."""
+        if resume.mode == "repair":
+            self._recipe = resume.recipe
+            return self._repair(ctx)
+        if resume.mode == "extend":
+            assert resume.recipe is not None
+            return self._extend(ctx, resume.recipe)
+        return self._ask(ctx, resume.hint)
+
     def _ask(self, ctx: ObsContext, hint: str | None) -> Action:
-        out = self._consult(ctx, hint)
+        out = self._consult(ctx, hint, Resume("ask", ctx.ident, hint))
         if isinstance(out, Action):
             return out
         resp, steps, nodes = out
@@ -150,7 +182,8 @@ class Discovery:
         """No selector of the current step resolves: re-identify with the AI."""
         recipe = self._recipe
         assert recipe is not None
-        out = self._consult(ctx, "selector not found")
+        hint = "selector not found"
+        out = self._consult(ctx, hint, Resume("repair", ctx.ident, hint, recipe))
         if isinstance(out, Action):
             self._recipe = None
             return out
@@ -173,7 +206,8 @@ class Discovery:
 
     def _extend(self, ctx: ObsContext, recipe: Recipe) -> Action:
         """The recipe ended on its own screen: ask what's next and append it."""
-        out = self._consult(ctx, EXTEND_HINT)
+        resume = Resume("extend", ctx.ident, EXTEND_HINT, recipe)
+        out = self._consult(ctx, EXTEND_HINT, resume)
         if isinstance(out, Action):
             return out
         resp, steps, fresh = out
@@ -192,7 +226,13 @@ class Discovery:
         self._recipe = recipe
         return self._serve(ctx, {offset + i: f for i, f in fresh.items()})
 
-    def _request(self, ctx: ObsContext, hint: str | None) -> NavigatorRequest:
+    def _request(
+        self,
+        ctx: ObsContext,
+        hint: str | None,
+        apps: tuple[list[str] | None, int],
+        answer: dict[str, Any] | None,
+    ) -> NavigatorRequest:
         return NavigatorRequest(
             goal=self.goal,
             variables=serve.variable_infos(self._variables),
@@ -201,4 +241,7 @@ class Discovery:
             history=self._history[-HISTORY_SIZE:],
             previous_screen=self._previous_name,
             hint=hint,
+            installed_apps=apps[0],
+            installed_apps_omitted=apps[1],
+            query_result=answer,
         )

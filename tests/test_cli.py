@@ -531,3 +531,83 @@ def test_navigate_home_full_loop(monkeypatch, store):
     assert nav.requests == []
     goal = f"navigate:{ids['Liste']}"
     assert [r["status"] for r in store.recent_runs() if r["goal"] == goal] == ["done"]
+
+
+# ---- §5.10: device profile -------------------------------------------------------
+
+
+class InfoDriver(StubDriver):
+    def __init__(self):
+        super().__init__()
+        self.info_calls = 0
+
+    def observe(self):
+        from adb_atlas.contract import Observation
+
+        return Observation(ui_dump="<x/>", package="p", screen_size=(1, 2))
+
+    def device_info(self):
+        from adb_atlas.contract import DeviceInfo
+
+        self.info_calls += 1
+        return DeviceInfo(model="Redmi")
+
+
+def test_drive_sends_device_info_on_first_observation_only(stubs, monkeypatch):
+    _, run, _ = stubs([act("tap"), act("tap"), act("done")])
+    seen = []
+    original = run.next_step
+    run.next_step = lambda obs: (seen.append(obs), original(obs))[1]
+    driver = InfoDriver()
+    monkeypatch.setattr(cli_mod, "make_driver", lambda serial: driver)
+    assert invoke().exit_code == 0
+    assert driver.info_calls == 1
+    assert seen[0].device_info.model == "Redmi"
+    assert all(o.device_info is None for o in seen[1:])
+
+
+def test_drive_survives_device_info_errors(stubs, monkeypatch):
+    _, run, _ = stubs([act("done")])
+    driver = InfoDriver()
+    driver.device_info = lambda: (_ for _ in ()).throw(OSError("adb gone"))
+    monkeypatch.setattr(cli_mod, "make_driver", lambda serial: driver)
+    assert invoke().exit_code == 0 and run.finished == "done"
+
+
+def test_query_action_is_described(stubs):
+    _, _, driver = stubs(
+        [act("query", query="installed_apps", source="ai"), act("done")]
+    )
+    r = invoke()
+    assert r.exit_code == 0 and "[ai] query installed_apps" in r.output
+    assert driver.executed == ["query"]
+
+
+def test_devices_lists_stored_devices(monkeypatch, store):
+    from adb_atlas.contract import AppInfo, DeviceInfo
+
+    store.upsert_device(
+        "SER1",
+        DeviceInfo(
+            model="Redmi 9A",
+            android_version="10",
+            apps=[AppInfo(package="com.a"), AppInfo(package="com.b")],
+        ),
+    )
+    store.upsert_device("SER2", DeviceInfo())
+    atlas = Atlas(AtlasConfig(db_url=store.db_url), store=store)
+    monkeypatch.setattr(cli_mod, "make_atlas", lambda max_steps=None: atlas)
+    r = runner.invoke(app, ["devices"])
+    assert r.exit_code == 0, r.output
+    lines = r.output.splitlines()
+    ser1 = next(line for line in lines if line.startswith("SER1"))
+    assert "Redmi 9A" in ser1 and "10" in ser1 and "2 apps" in ser1
+    ser2 = next(line for line in lines if line.startswith("SER2"))
+    assert "? apps" in ser2
+
+
+def test_devices_empty(monkeypatch, store):
+    atlas = Atlas(AtlasConfig(db_url=store.db_url), store=store)
+    monkeypatch.setattr(cli_mod, "make_atlas", lambda max_steps=None: atlas)
+    r = runner.invoke(app, ["devices"])
+    assert r.exit_code == 0 and "no device" in r.output

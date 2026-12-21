@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from collections.abc import Mapping
-from typing import TYPE_CHECKING, Literal
+from typing import TYPE_CHECKING, Any, Literal
 
 from adb_atlas.ai.schema import Navigator
 from adb_atlas.contract import (
@@ -11,6 +11,7 @@ from adb_atlas.contract import (
     MissingVariable,
     Observation,
     Outcome,
+    QueryKind,
     RunStatus,
     Target,
     VariableValue,
@@ -18,7 +19,8 @@ from adb_atlas.contract import (
 from adb_atlas.engine import serve
 from adb_atlas.engine.discover import HISTORY_SIZE, Discovery
 from adb_atlas.engine.observe import observe
-from adb_atlas.engine.state import Ledger, ObsContext, Pending, Recipe, Source
+from adb_atlas.engine.query import Queries
+from adb_atlas.engine.state import Ledger, ObsContext, Pending, Recipe, Resume, Source
 from adb_atlas.knowledge.store import AtlasStore, PolicyRecord
 from adb_atlas.recipe import RecipeStep
 
@@ -26,15 +28,15 @@ if TYPE_CHECKING:
     from adb_atlas.atlas import AtlasConfig
 
 # action types after which an unchanged screen is expected (not a failure); a swipe
-# may hit the end of a list
-NO_CHANGE_TYPES = frozenset({"wait", "push_file", "need_variable", "swipe"})
+# may hit the end of a list; a query only asks the phone something
+NO_CHANGE_TYPES = frozenset({"wait", "push_file", "need_variable", "swipe", "query"})
 
 
 class RunFinishedError(RuntimeError):
     """next_step/report called on a run that is no longer running."""
 
 
-class Run(Discovery):
+class Run(Discovery, Queries):
     def __init__(
         self,
         *,
@@ -81,11 +83,20 @@ class Run(Discovery):
         self._content: str | None = None  # previous observation's scroll_content
         self._content_moved = False
         self._held_transition: tuple[int, RecipeStep] | None = None
+        # closed-list queries (engine/query.py)
+        self._query: QueryKind | None = None
+        self._query_row: int | None = None
+        self._query_result: dict[str, Any] | None = None
+        self._queried = False
+        self._resume: Resume | None = None
 
     # ---- public API ------------------------------------------------------------------
 
     def next_step(self, obs: Observation) -> Action:
         self._check_open()
+        if obs.device_info is not None:  # profile first: the AI sees the apps now
+            self._store.upsert_device(self.device_id, obs.device_info)
+        self._settle_query()
         self._failed_now = set()
         ctx = observe(obs, self._store, self._config)
         if self._steps >= self._config.max_steps:
@@ -103,7 +114,7 @@ class Run(Discovery):
 
     def report(self, outcome: Outcome) -> None:
         self._check_open()
-        if self._last_row is None:
+        if self._last_row is None or self._answer_query(outcome):
             return
         pending = self._pending
         if pending is not None and pending.row_id != self._last_row:
@@ -159,12 +170,14 @@ class Run(Discovery):
         exempt = pending is not None and pending.step.type in NO_CHANGE_TYPES
         # whatever the step type, but a list that moved is progress
         self._content_moved = ctx.content != self._content
+        queried, self._queried = self._queried, False
         if (
             ctx.ident == self._ident
             and ctx.state == self._state
             and not self._content_moved
         ):
-            self._streak += 1
+            if not queried:  # a query never changes the screen: not a loop
+                self._streak += 1
         else:
             self._streak = 1
         if self._ident is not None and ctx.ident != self._ident:
@@ -199,6 +212,9 @@ class Run(Discovery):
         if provided_on is not None and provided_on == ctx.ident:
             self._recipe = None  # even if a policy exists: it lacked these variables
             return self._ask(ctx, "variables added")
+        resume, self._resume = self._resume, None
+        if resume is not None and resume.ident == ctx.ident:  # after a query
+            return self._resume_query(ctx, resume)
         recipe = self._recipe
         looping = self._streak >= self._config.loop_threshold
         if recipe is not None:

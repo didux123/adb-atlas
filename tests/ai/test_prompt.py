@@ -101,3 +101,45 @@ def test_system_prompt_defines_swipe_as_finger_direction():
         'direction the FINGER moves: "up" scrolls content to reveal items further down'
         in system
     )
+
+
+# ---- §5.10: installed apps and closed-list queries -------------------------------
+
+
+def test_installed_apps_listed_and_launch_app_rule():
+    msgs = build_messages(make_req(installed_apps=["com.a", "com.b"]), vision=False)
+    system, user = msgs[0]["content"], msgs[1]["content"]
+    assert "use `launch_app` with a package from Installed apps" in system
+    assert "never search the home screen/app drawer" in system
+    assert "query: query" in system  # required fields list
+    assert "Installed apps" in user and "- com.a" in user and "- com.b" in user
+    assert "more not shown" not in user
+
+
+def test_installed_apps_unknown_suggests_query():
+    user = build_messages(make_req(), vision=False)[1]["content"]
+    assert "Installed apps: unknown" in user and "installed_apps" in user
+
+
+def test_installed_apps_truncation_note():
+    req = make_req(installed_apps=["com.a"], installed_apps_omitted=7)
+    assert "7 more not shown" in build_messages(req, vision=False)[1]["content"]
+
+
+def test_query_result_in_user_text():
+    req = make_req(query_result={"query": "current_app", "result": {"package": "p"}})
+    user = build_messages(req, vision=False)[1]["content"]
+    assert "Query result" in user and '"package": "p"' in user
+    assert "Query result" not in build_messages(make_req(), vision=False)[1]["content"]
+
+
+def test_ai_query_action_requires_a_known_query():
+    import pytest
+
+    from adb_atlas.ai.schema import AiAction
+
+    with pytest.raises(ValueError, match="query requires query"):
+        AiAction(type="query")
+    with pytest.raises(ValueError):
+        AiAction(type="query", query="shell")
+    assert AiAction(type="query", query="installed_apps").query == "installed_apps"

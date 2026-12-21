@@ -180,6 +180,8 @@ class NavigationRun:
 
     def next_step(self, obs: Observation) -> Action:
         self._check_open()
+        if obs.device_info is not None:
+            self._store.upsert_device(self.device_id, obs.device_info)
         ctx = observe(obs, self._store, self._config)
         reached = (
             isinstance(ctx, ObsContext)

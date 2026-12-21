@@ -6,10 +6,11 @@ import os
 from collections.abc import Mapping
 from dataclasses import dataclass, field
 from datetime import timedelta
+from typing import Any
 
 from adb_atlas.ai.navigator import LiteLLMNavigator
 from adb_atlas.ai.schema import Navigator
-from adb_atlas.contract import VariableValue
+from adb_atlas.contract import DeviceInfo, VariableValue
 from adb_atlas.engine.navigate import NavigationRun, navigation_goal
 from adb_atlas.engine.run import Run
 from adb_atlas.engine.serve import mask_variables
@@ -87,6 +88,16 @@ class Atlas:
             store=self.store,
             navigator=navigator,
         )
+
+    # ---- device profile (spec §5.10) ------------------------------------------------
+
+    def update_device(self, device_id: str, info: DeviceInfo) -> None:
+        """Merge `info` into the stored profile (None fields keep their value)."""
+        self.store.upsert_device(device_id, info)
+
+    def device(self, device_id: str) -> dict[str, Any] | None:
+        """The stored profile of `device_id` (apps included), or None."""
+        return self.store.get_device(device_id)
 
     # ---- graph navigation (no AI) ----------------------------------------------------
 

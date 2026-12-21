@@ -31,7 +31,7 @@ def _action(a: dict | None) -> str:
     label = sel.get("resource_id") or sel.get("text") or sel.get("content_desc")
     if label:
         parts.append(str(label).rsplit("/", 1)[-1])
-    for key in ("text", "package", "direction", "file_var"):
+    for key in ("text", "package", "direction", "file_var", "query"):
         if a.get(key):
             parts.append(f"{key}={a[key]}")
     if a.get("reason"):
@@ -116,6 +116,17 @@ def create_app(store: AtlasStore, poll_interval: float = POLL_INTERVAL) -> FastA
         if run is None:
             raise HTTPException(404, "unknown run")
         return page(request, "run.html", run=run, steps=store.run_steps(run_id))
+
+    @app.get("/devices", response_class=HTMLResponse)
+    def devices_page(request: Request):
+        return page(request, "devices.html", devices=store.list_devices())
+
+    @app.get("/devices/{device_id:path}", response_class=HTMLResponse)
+    def device_page(request: Request, device_id: str):
+        device = store.get_device(device_id)
+        if device is None:
+            raise HTTPException(404, "unknown device")
+        return page(request, "device.html", d=device)
 
     @app.get("/events")
     async def events():

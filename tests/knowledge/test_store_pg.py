@@ -121,3 +121,26 @@ def test_no_schema_drift(pg_store):
     with pg_store.engine.connect() as conn:
         diffs = compare_metadata(MigrationContext.configure(conn), Base.metadata)
     assert diffs == []
+
+
+def test_device_upsert_on_postgres(pg_store):
+    from adb_atlas.contract import AppInfo, DeviceInfo
+
+    pg_store.upsert_device(
+        "d1", DeviceInfo(model="M", apps=[AppInfo(package="com.a", version="1")])
+    )
+    pg_store.upsert_device(
+        "d1", DeviceInfo(locale="fr", apps=[AppInfo(package="com.a")])
+    )
+    d = pg_store.get_device("d1")
+    assert d["model"] == "M" and d["locale"] == "fr"
+    assert d["apps"] == [{"package": "com.a", "version": "1"}]
+    assert [r["device_id"] for r in pg_store.list_devices()] == ["d1"]
+    with pg_store._sessions() as s:
+        typ = s.execute(
+            text(
+                "SELECT data_type FROM information_schema.columns "
+                "WHERE table_name='devices' AND column_name='apps'"
+            )
+        ).scalar()
+    assert typ == "jsonb"

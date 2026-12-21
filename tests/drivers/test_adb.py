@@ -214,3 +214,86 @@ def test_swipe_default_duration(fake_device):
     fake_device.swipe = lambda *a: calls.append(a)
     driver(fake_device).execute(Action(type="swipe", direction="up", source="atlas"))
     assert calls[0][4] == 0.3
+
+
+# ---- §5.10: device profile and queries -------------------------------------------
+
+LAUNCHER = "query-activities"
+MIUI_NOISE = (
+    "WARNING: linker: /system/bin/cmd: unused DT entry: type 0x6ffffffe\n"
+    "  priority=0 preferredOrder=0 match=0x108000 specificIndex=-1 isDefault=true\n"
+)
+PROPS = {
+    "ro.product.model": "Redmi 9A",
+    "ro.product.manufacturer": "Xiaomi",
+    "ro.build.version.release": "10",
+    "persist.sys.locale": "fr-FR",
+}
+
+
+def device_with(apps_out=None, pm_out=None):
+    out = dict(PROPS)
+    if apps_out is not None:
+        out[LAUNCHER] = apps_out
+    if pm_out is not None:
+        out["pm list packages"] = pm_out
+    return FakeDevice(shell_out=out)
+
+
+def test_device_info_parses_launchable_apps_with_miui_noise():
+    dev = device_with(
+        MIUI_NOISE
+        + "com.whatsapp/.Main\n"
+        + "  com.android.settings/.Settings\n"
+        + "com.whatsapp/.Other\n"
+        + "com.google.android.apps.messaging/com.google.android.apps.messaging"
+        ".ui.ConversationListActivity\n" + "Error: something odd\n"
+    )
+    d = driver(dev)
+    d._versions["com.whatsapp"] = "2.24"  # cached by an earlier observation
+    info = d.device_info()
+    assert info.model == "Redmi 9A" and info.manufacturer == "Xiaomi"
+    assert info.android_version == "10" and info.locale == "fr-FR"
+    assert info.screen_size == SIZE
+    assert [(a.package, a.version) for a in info.apps] == [
+        ("com.android.settings", None),
+        ("com.google.android.apps.messaging", None),
+        ("com.whatsapp", "2.24"),
+    ]
+    assert not any("dumpsys" in str(c) for c in dev.calls)  # no N dumpsys calls
+
+
+def test_device_info_falls_back_to_pm_list_packages():
+    dev = device_with("", "package:com.b\nWARNING: linker noise\npackage:com.a\n")
+    assert [a.package for a in driver(dev).device_info().apps] == ["com.a", "com.b"]
+
+
+def test_device_info_apps_unknown_when_nothing_lists():
+    assert driver(device_with()).device_info().apps is None
+
+
+def test_execute_query_installed_apps():
+    dev = device_with("com.a/.Main\n")
+    out = driver(dev).execute(Action(type="query", query="installed_apps", source="ai"))
+    assert out.ok and out.data == {"apps": [{"package": "com.a", "version": None}]}
+
+
+def test_execute_query_installed_apps_unknown_fails():
+    out = driver(device_with()).execute(
+        Action(type="query", query="installed_apps", source="ai")
+    )
+    assert not out.ok and out.error
+
+
+def test_execute_query_current_app_and_device_info():
+    dev = device_with("com.a/.Main\n")
+    cur = driver(dev).execute(Action(type="query", query="current_app", source="ai"))
+    assert cur.ok and cur.data == {"package": "com.example.app", "activity": ".Main"}
+    info = driver(dev).execute(Action(type="query", query="device_info", source="ai"))
+    assert info.ok and info.data["model"] == "Redmi 9A"
+    assert info.data["apps"] == [{"package": "com.a", "version": None}]
+
+
+def test_execute_query_without_kind_fails(fake_device):
+    out = driver(fake_device).execute(Action(type="query", source="ai"))
+    assert not out.ok

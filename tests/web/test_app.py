@@ -67,3 +67,41 @@ def test_event_stream_emits_after_write(seeded_store):
         return ev
 
     assert asyncio.run(go()) == {"type": "change"}
+
+
+# ---- §5.10: devices page ---------------------------------------------------------
+
+
+def test_devices_pages_render_and_escape(client, seeded_store):
+    from adb_atlas.contract import AppInfo, DeviceInfo
+
+    seeded_store.upsert_device(
+        "192.168.1.5:5555",
+        DeviceInfo(
+            model="<script>alert(1)</script>",
+            android_version="10",
+            apps=[AppInfo(package="com.a", version="1.2"), AppInfo(package="<b>x")],
+        ),
+    )
+    r = client.get("/devices")
+    assert r.status_code == 200
+    assert "<script>alert(1)</script>" not in r.text
+    assert "&lt;script&gt;" in r.text
+    assert (
+        "/devices/192.168.1.5%3A5555" in r.text or "/devices/192.168.1.5:5555" in r.text
+    )
+    d = client.get("/devices/192.168.1.5:5555")
+    assert d.status_code == 200
+    assert "com.a" in d.text and "1.2" in d.text
+    assert "<b>x" not in d.text and "&lt;b&gt;x" in d.text
+    assert "http://" not in d.text and "https://" not in d.text  # no external asset
+    assert client.get("/devices/nope").status_code == 404
+
+
+def test_nav_links_devices(client):
+    assert 'href="/devices"' in client.get("/").text
+
+
+def test_devices_page_empty(client):
+    r = client.get("/devices")
+    assert r.status_code == 200 and "Aucun appareil" in r.text

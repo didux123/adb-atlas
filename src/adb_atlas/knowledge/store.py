@@ -28,9 +28,11 @@ from sqlalchemy.dialects import postgresql, sqlite
 from sqlalchemy.orm import Session, sessionmaker
 from sqlalchemy.pool import StaticPool
 
+from adb_atlas.contract import DeviceInfo
 from adb_atlas.knowledge.models import (
     App,
     Base,
+    Device,
     Policy,
     Run,
     RunStep,
@@ -620,6 +622,69 @@ class AtlasStore:
                 self._notify(session, "run", {"id": run_id})
             return len(ids)
 
+    # ---- devices ---------------------------------------------------------------------
+
+    def upsert_device(self, device_id: str, info: DeviceInfo) -> None:
+        """Create or merge a device profile: None fields keep the stored values; a
+        new app list replaces the old one, keeping versions already known."""
+        with self._sessions.begin() as session:
+            session.execute(
+                self._insert(Device)
+                .values(device_id=device_id, updated_at=utcnow())
+                .on_conflict_do_nothing(index_elements=["device_id"])
+            )
+            row = session.get(Device, device_id, with_for_update=self.is_postgres)
+            assert row is not None
+            for key in ("model", "manufacturer", "android_version", "locale"):
+                value = getattr(info, key)
+                if value is not None:
+                    setattr(row, key, value)
+            if info.screen_size is not None:
+                row.screen_w, row.screen_h = info.screen_size
+            if info.apps is not None:
+                known = {a["package"]: a.get("version") for a in row.apps or []}
+                merged: dict[str, str | None] = {}
+                for app in info.apps:
+                    merged[app.package] = (
+                        app.version or merged.get(app.package) or known.get(app.package)
+                    )
+                row.apps = [
+                    {"package": pkg, "version": merged[pkg]} for pkg in sorted(merged)
+                ]
+            row.updated_at = utcnow()
+            self._notify(session, "device", {"id": device_id})
+
+    @staticmethod
+    def _device_dict(row: Device) -> dict[str, Any]:
+        size = (
+            [row.screen_w, row.screen_h]
+            if row.screen_w is not None and row.screen_h is not None
+            else None
+        )
+        return {
+            "device_id": row.device_id,
+            "model": row.model,
+            "manufacturer": row.manufacturer,
+            "android_version": row.android_version,
+            "locale": row.locale,
+            "screen_size": size,
+            "apps": row.apps,
+            "app_count": None if row.apps is None else len(row.apps),
+            "updated_at": _iso(row.updated_at),
+        }
+
+    def get_device(self, device_id: str) -> dict[str, Any] | None:
+        with self._sessions() as session:
+            row = session.get(Device, device_id)
+            return None if row is None else self._device_dict(row)
+
+    def list_devices(self) -> list[dict[str, Any]]:
+        with self._sessions() as session:
+            return [
+                self._device_dict(row)
+                for row in session.scalars(select(Device).order_by(Device.device_id))
+            ]
+
     # ---- web reads -------------------------------------------------------------------
 
     def list_apps(self) -> list[dict[str, Any]]:
@@ -812,10 +877,11 @@ class AtlasStore:
                 session.scalar(select(func.max(Transition.last_seen))),
                 session.scalar(select(func.max(Run.updated_at))),
                 session.scalar(select(func.max(RunStep.created_at))),
+                session.scalar(select(func.max(Device.updated_at))),
             ]
             counts = [
                 session.scalar(select(func.count()).select_from(model))
-                for model in (Screen, Policy, Transition, RunStep)
+                for model in (Screen, Policy, Transition, RunStep, Device)
             ]
             parts = [_iso(s) or "" for s in stamps] + [str(c) for c in counts]
             return "|".join(parts)

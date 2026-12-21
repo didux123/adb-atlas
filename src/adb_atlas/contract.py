@@ -1,6 +1,6 @@
 """Public contract between the calling tool and Atlas."""
 
-from typing import Literal
+from typing import Any, Literal
 
 from pydantic import BaseModel
 
@@ -28,6 +28,26 @@ class Secret:
 VariableValue = str | File | Secret
 
 
+class AppInfo(BaseModel):
+    package: str
+    version: str | None = None
+
+
+class DeviceInfo(BaseModel):
+    """Profile of a phone (spec §5.10). None = unknown (kept on merge)."""
+
+    model: str | None = None
+    manufacturer: str | None = None
+    android_version: str | None = None
+    locale: str | None = None
+    screen_size: tuple[int, int] | None = None
+    apps: list[AppInfo] | None = None  # launchable apps; None = unknown, [] = none
+
+
+# the closed list of questions a `query` action may ask the phone: no free shell
+QueryKind = Literal["installed_apps", "current_app", "device_info"]
+
+
 class Observation(BaseModel):
     ui_dump: str
     screenshot: bytes | None = None
@@ -36,6 +56,8 @@ class Observation(BaseModel):
     screen_size: tuple[int, int]
     locale: str | None = None
     app_version: str | None = None
+    # optional; when present Atlas upserts the profile of the run's device_id
+    device_info: DeviceInfo | None = None
 
 
 class Selector(BaseModel):
@@ -64,6 +86,7 @@ ActionType = Literal[
     "wait",
     "push_file",
     "need_variable",
+    "query",
     "done",
     "failed",
 ]
@@ -84,6 +107,7 @@ class Action(BaseModel):
     file_var: str | None = None
     file_path: str | None = None
     missing: MissingVariable | None = None
+    query: QueryKind | None = None
     source: Literal["atlas", "ai"]
     screen_id: int | None = None
     confidence: float = 1.0
@@ -93,6 +117,9 @@ class Action(BaseModel):
 class Outcome(BaseModel):
     ok: bool
     error: str | None = None
+    # answer to a `query`: installed_apps → {"apps": [{"package", "version"}]},
+    # current_app → {"package", "activity"}, device_info → DeviceInfo fields
+    data: dict[str, Any] | None = None
 
 
 RunStatus = Literal["running", "done", "aborted", "failed", "expired"]

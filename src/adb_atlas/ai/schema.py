@@ -1,10 +1,10 @@
 """Request/response models exchanged with the AI navigator."""
 
-from typing import Annotated, Literal, Protocol
+from typing import Annotated, Any, Literal, Protocol
 
 from pydantic import BaseModel, Field, model_validator
 
-from adb_atlas.contract import MissingVariable
+from adb_atlas.contract import MissingVariable, QueryKind
 
 
 class VariableInfo(BaseModel):
@@ -28,6 +28,10 @@ class NavigatorRequest(BaseModel):
     history: list[str] = []
     previous_screen: str | None = None
     hint: str | None = None  # loop / failed recipe / unresolvable selector explanation
+    # launchable packages of the device, sorted, at most MAX_PROMPT_APPS; None = unknown
+    installed_apps: list[str] | None = None
+    installed_apps_omitted: int = 0  # packages left out of the list above
+    query_result: dict[str, Any] | None = None  # answer to the previous `query`
 
 
 AiActionType = Literal[
@@ -41,6 +45,7 @@ AiActionType = Literal[
     "wait",
     "push_file",
     "need_variable",
+    "query",
 ]
 
 
@@ -60,6 +65,7 @@ class AiAction(BaseModel):
     file_var: str | None = None
     missing: MissingVariable | None = None
     field_role: str | None = None
+    query: QueryKind | None = None
 
     @model_validator(mode="after")
     def _required_fields(self) -> "AiAction":
@@ -80,6 +86,8 @@ class AiAction(BaseModel):
             raise ValueError("push_file requires file_var")
         if t == "need_variable" and self.missing is None:
             raise ValueError("need_variable requires missing")
+        if t == "query" and self.query is None:
+            raise ValueError("query requires query")
         return self
 
 

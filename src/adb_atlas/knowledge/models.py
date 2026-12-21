@@ -172,3 +172,22 @@ class RunStep(Base):
     executed: Mapped[bool | None] = mapped_column(Boolean)
     outcome_error: Mapped[str | None] = mapped_column(Text)
     created_at: Mapped[datetime] = _ts()
+
+
+class Device(Base):
+    """Profile of a phone (spec §5.10): no personal data beyond package names."""
+
+    __tablename__ = "devices"
+
+    device_id: Mapped[str] = mapped_column(String(255), primary_key=True)
+    model: Mapped[str | None] = mapped_column(String(255))
+    manufacturer: Mapped[str | None] = mapped_column(String(255))
+    android_version: Mapped[str | None] = mapped_column(String(64))
+    locale: Mapped[str | None] = mapped_column(String(64))
+    screen_w: Mapped[int | None] = mapped_column(Integer)
+    screen_h: Mapped[int | None] = mapped_column(Integer)
+    # launchable apps [{"package", "version"}]; NULL = unknown, [] = none
+    apps: Mapped[list[Any] | None] = mapped_column(Json)
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), default=utcnow, onupdate=utcnow
+    )

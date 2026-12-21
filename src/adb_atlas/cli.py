@@ -11,7 +11,7 @@ from typing import Annotated, Any
 import typer
 
 from adb_atlas.atlas import Atlas, AtlasConfig
-from adb_atlas.contract import Action, File, Secret, VariableValue
+from adb_atlas.contract import Action, File, Observation, Secret, VariableValue
 from adb_atlas.engine.run import RunFinishedError
 from adb_atlas.knowledge.store import upgrade
 
@@ -92,7 +92,7 @@ def _describe(action: Action) -> str:
             )
         if not target and action.target.bounds:
             target = str(action.target.bounds)
-    extra = action.package or action.direction or action.file_path or ""
+    extra = action.package or action.direction or action.file_path or action.query or ""
     return f"[{action.source}] {action.type} {target or extra} {action.reason}".rstrip()
 
 
@@ -148,11 +148,16 @@ def _drive(
     Shared by `run` and `navigate`; the run never stays "running".
     """
     code = 0
+    first = True
     try:
         if launch is not None:
             driver.execute(launch)
         while True:
-            action = run_.next_step(driver.observe())
+            obs = driver.observe()
+            if first:  # device profile once per run; later via `query device_info`
+                first = False
+                obs = _with_device_info(obs, driver)
+            action = run_.next_step(obs)
             typer.echo(_describe(action))
             if action.type == "done":
                 run_.finish("done")
@@ -182,6 +187,17 @@ def _drive(
         except RunFinishedError:
             pass
     return code
+
+
+def _with_device_info(obs: Any, driver: Any) -> Any:
+    """The observation with the driver's device profile (best effort)."""
+    get_info = getattr(driver, "device_info", None)
+    if get_info is None or not isinstance(obs, Observation):
+        return obs
+    try:
+        return obs.model_copy(update={"device_info": get_info()})
+    except Exception:  # noqa: BLE001  # the profile is optional: never block a run
+        return obs
 
 
 @app.command()
@@ -248,6 +264,22 @@ def web(
             err=True,
         )
     uvicorn.run(create_app(AtlasStore(url)), host=host, port=port)
+
+
+@app.command()
+def devices() -> None:
+    """List the stored device profiles."""
+    rows = make_atlas().store.list_devices()
+    if not rows:
+        typer.echo("no device stored yet")
+        return
+    for d in rows:
+        count = "?" if d["app_count"] is None else str(d["app_count"])
+        typer.echo(
+            f"{d['device_id']}\t{d['model'] or '?'}\t"
+            f"Android {d['android_version'] or '?'}\t{count} apps\t"
+            f"updated {d['updated_at']}"
+        )
 
 
 @db_app.command("upgrade")

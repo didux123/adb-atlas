@@ -13,7 +13,7 @@ import time
 from collections.abc import Callable
 from typing import Any
 
-from adb_atlas.contract import Action, Observation, Outcome
+from adb_atlas.contract import Action, AppInfo, DeviceInfo, Observation, Outcome
 from adb_atlas.screen.fingerprint import compute_fingerprint
 from adb_atlas.screen.parse import InvalidDump, local_state, parse_dump
 from adb_atlas.screen.selector import resolve_selector
@@ -21,6 +21,19 @@ from adb_atlas.screen.selector import resolve_selector
 REMOTE_DIR = "/sdcard/Pictures/AdbAtlas"
 _PNG_MAGIC = b"\x89PNG\r\n\x1a\n"
 _VERSION = re.compile(r"versionName=(\S+)")
+# "package/activity" lines of `cmd package query-activities --brief`; anything else
+# (MIUI linker warnings, priority lines, errors) is ignored
+_COMPONENT = re.compile(r"^\s*([A-Za-z][\w]*(?:\.[\w]+)+)/[\w.$]+\s*$")
+_LAUNCHER_QUERY = (
+    "cmd",
+    "package",
+    "query-activities",
+    "--brief",
+    "-a",
+    "android.intent.action.MAIN",
+    "-c",
+    "android.intent.category.LAUNCHER",
+)
 
 
 class _TypeFailed(Exception):
@@ -74,6 +87,44 @@ class AdbDriver:
             self._versions[package] = match.group(1) if match else None
         return self._versions[package]
 
+    def _locale(self) -> str | None:
+        return (
+            self._shell("getprop", "persist.sys.locale")
+            or self._shell("getprop", "ro.product.locale")
+            or None
+        )
+
+    def _launchable(self) -> list[str] | None:
+        """Launchable packages (launcher activities), else every package; None if
+        neither command lists anything."""
+        found: dict[str, None] = {}
+        for line in self._shell(*_LAUNCHER_QUERY).splitlines():
+            match = _COMPONENT.match(line)
+            if match:
+                found[match.group(1)] = None
+        if not found:  # old Android or odd ROM: every installed package
+            for line in self._shell("pm", "list", "packages").splitlines():
+                line = line.strip()
+                if line.startswith("package:") and len(line) > len("package:"):
+                    found[line[len("package:") :]] = None
+        return sorted(found) if found else None
+
+    def device_info(self) -> DeviceInfo:
+        """Profile of the phone. App versions only when already cached (no
+        dumpsys per app)."""
+        packages = self._launchable()
+        size = tuple(self.device.window_size())
+        return DeviceInfo(
+            model=self._shell("getprop", "ro.product.model") or None,
+            manufacturer=self._shell("getprop", "ro.product.manufacturer") or None,
+            android_version=self._shell("getprop", "ro.build.version.release") or None,
+            locale=self._locale(),
+            screen_size=(size[0], size[1]),
+            apps=None
+            if packages is None
+            else [AppInfo(package=p, version=self._versions.get(p)) for p in packages],
+        )
+
     @staticmethod
     def _png(data: bytes | None) -> bytes | None:
         if not data or data.startswith(_PNG_MAGIC):
@@ -103,9 +154,7 @@ class AdbDriver:
                 break
             self._sleep(0.3)
         shot = self._png(d.screenshot(format="raw"))
-        locale = self._shell("getprop", "persist.sys.locale") or self._shell(
-            "getprop", "ro.product.locale"
-        )
+        locale = self._locale()
         version = self._app_version(package) if package else None
         return Observation(
             ui_dump=xml,
@@ -113,7 +162,7 @@ class AdbDriver:
             package=package,
             activity=activity,
             screen_size=(size[0], size[1]),
-            locale=locale or None,
+            locale=locale,
             app_version=version,
         )
 
@@ -121,12 +170,31 @@ class AdbDriver:
 
     def execute(self, action: Action) -> Outcome:
         try:
+            if action.type == "query":
+                return Outcome(ok=True, data=self._query(action))
             self._execute(action)
         except _TypeFailed as e:
             return Outcome(ok=False, error=str(e))
         except Exception as e:  # noqa: BLE001  # any device failure is reported, never raised
             return Outcome(ok=False, error=str(e) or type(e).__name__)
         return Outcome(ok=True)
+
+    def _query(self, action: Action) -> dict[str, Any]:
+        """Answer one of the closed-list questions (never a free shell command)."""
+        if action.query == "installed_apps":
+            apps = self.device_info().apps
+            if apps is None:
+                raise RuntimeError("could not list the installed apps")
+            return {"apps": [a.model_dump(mode="json") for a in apps]}
+        if action.query == "current_app":
+            current = self.device.app_current()
+            return {
+                "package": current.get("package"),
+                "activity": current.get("activity"),
+            }
+        if action.query == "device_info":
+            return self.device_info().model_dump(mode="json")
+        raise ValueError(f"unknown query {action.query!r}")
 
     def _point(self, action: Action) -> tuple[int, int] | None:
         """Where to touch: bounds centre, else re-resolved selector, else rel_point."""
