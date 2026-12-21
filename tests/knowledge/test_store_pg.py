@@ -72,3 +72,52 @@ def test_notify_and_jsonb(pg_store):
             )
         ).scalar()
     assert typ == "jsonb"
+
+
+def test_concurrent_save_policy_keeps_one_active(pg_store):
+    from adb_atlas.knowledge.models import Policy
+
+    sc = pg_store.upsert_screen(
+        Fingerprint("k-sp", frozenset({"a"}), False), "com.m", None, **KW
+    )
+    n = 6
+    barrier = threading.Barrier(n)
+    errors: list[BaseException] = []
+
+    def work(i):
+        try:
+            barrier.wait()
+            pg_store.save_policy(
+                goal="G",
+                screen_id=sc.id,
+                recipe=[RecipeStep(type="back")],
+                scope="goal",
+            )
+        except BaseException as exc:  # noqa: BLE001
+            errors.append(exc)
+
+    ts = [threading.Thread(target=work, args=(i,)) for i in range(n)]
+    for t in ts:
+        t.start()
+    for t in ts:
+        t.join()
+    assert not errors
+    with pg_store._sessions() as s:
+        assert (
+            s.scalar(
+                select(func.count()).select_from(Policy).where(Policy.active.is_(True))
+            )
+            == 1
+        )
+        assert s.scalar(select(func.count()).select_from(Policy)) == n
+
+
+def test_no_schema_drift(pg_store):
+    from alembic.autogenerate import compare_metadata
+    from alembic.migration import MigrationContext
+
+    from adb_atlas.knowledge.models import Base
+
+    with pg_store.engine.connect() as conn:
+        diffs = compare_metadata(MigrationContext.configure(conn), Base.metadata)
+    assert diffs == []

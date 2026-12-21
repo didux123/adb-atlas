@@ -25,7 +25,6 @@ from sqlalchemy import (
     update,
 )
 from sqlalchemy.dialects import postgresql, sqlite
-from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session, sessionmaker
 from sqlalchemy.pool import StaticPool
 
@@ -262,7 +261,8 @@ class AtlasStore:
                         best_id, best_score = screen_id, score
             if best_id is None:
                 return None
-            self._add_variant(session, best_id, fp)
+            if self._add_variant(session, best_id, fp):
+                self._notify(session, "screen", {"id": best_id})
             screen = session.get(Screen, best_id)
             assert screen is not None
             return _screen_record(screen)
@@ -286,6 +286,7 @@ class AtlasStore:
             if existing is not None:
                 existing.locales = _merge(existing.locales, locale)
                 existing.app_versions = _merge(existing.app_versions, app_version)
+                self._notify(session, "screen", {"id": existing.id})
                 return _screen_record(existing)
             self._ensure_app(session, package, app_version)
             now = utcnow()
@@ -355,39 +356,40 @@ class AtlasStore:
         completes_goal: bool = False,
         source: str = "ai",
     ) -> PolicyRecord:
-        key_goal = goal if scope == "goal" else None
-        for attempt in (1, 2):
-            try:
-                with self._sessions.begin() as session:
-                    same_key = and_(
-                        Policy.scope == scope,
-                        Policy.screen_id == screen_id,
-                        Policy.active.is_(True),
-                        Policy.goal.is_(None)
-                        if key_goal is None
-                        else Policy.goal == key_goal,
-                    )
-                    session.execute(
-                        update(Policy)
-                        .where(same_key)
-                        .values(active=False, updated_at=utcnow())
-                    )
-                    row = Policy(
-                        scope=scope,
-                        goal=key_goal,
-                        screen_id=screen_id,
-                        recipe=[step.model_dump(mode="json") for step in recipe],
-                        completes_goal=completes_goal,
-                        source=source,
-                    )
-                    session.add(row)
-                    session.flush()
-                    self._notify(session, "policy", {"id": row.id})
-                    return _policy_record(row)
-            except IntegrityError:
-                if attempt == 2:
-                    raise
-        raise AssertionError("unreachable")
+        if scope == "goal":
+            if not goal:
+                raise ValueError("scope='goal' requires a non-empty goal")
+        elif scope == "global":
+            if goal is not None:
+                raise ValueError("scope='global' requires goal=None")
+        else:
+            raise ValueError(f"unknown scope {scope!r}")
+        with self._sessions.begin() as session:
+            # serialise writers per screen (no-op on SQLite)
+            session.execute(
+                select(Screen.id).where(Screen.id == screen_id).with_for_update()
+            )
+            same_key = and_(
+                Policy.scope == scope,
+                Policy.screen_id == screen_id,
+                Policy.active.is_(True),
+                Policy.goal.is_(None) if goal is None else Policy.goal == goal,
+            )
+            session.execute(
+                update(Policy).where(same_key).values(active=False, updated_at=utcnow())
+            )
+            row = Policy(
+                scope=scope,
+                goal=goal,
+                screen_id=screen_id,
+                recipe=[step.model_dump(mode="json") for step in recipe],
+                completes_goal=completes_goal,
+                source=source,
+            )
+            session.add(row)
+            session.flush()
+            self._notify(session, "policy", {"id": row.id})
+            return _policy_record(row)
 
     def _policy(self, session: Session, policy_id: int) -> Policy:
         row = session.get(Policy, policy_id)
@@ -544,15 +546,18 @@ class AtlasStore:
     def expire_stale_runs(self, older_than: timedelta) -> int:
         cutoff = utcnow() - older_than
         with self._sessions.begin() as session:
-            result = session.execute(
+            stale = Run.status == "running", Run.updated_at < cutoff
+            ids = list(session.scalars(select(Run.id).where(*stale)))
+            if not ids:
+                return 0
+            session.execute(
                 update(Run)
-                .where(Run.status == "running", Run.updated_at < cutoff)
+                .where(Run.id.in_(ids), Run.status == "running")
                 .values(status="expired", finished_at=utcnow())
             )
-            count = int(result.rowcount)  # type: ignore[attr-defined]
-            if count:
-                self._notify(session, "run", {"expired": count})
-            return count
+            for run_id in ids:
+                self._notify(session, "run", {"id": run_id})
+            return len(ids)
 
     # ---- web reads -------------------------------------------------------------------
 

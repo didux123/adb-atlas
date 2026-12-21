@@ -8,5 +8,9 @@ def test_secret_is_masked():
 
 
 def test_action_json_roundtrip():
-    a = Action(type="tap", target=Target(selector=Selector(resource_id="com.x:id/fab")), source="atlas")
+    a = Action(
+        type="tap",
+        target=Target(selector=Selector(resource_id="com.x:id/fab")),
+        source="atlas",
+    )
     assert Action.model_validate_json(a.model_dump_json()) == a

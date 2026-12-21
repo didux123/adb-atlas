@@ -12,7 +12,10 @@ def load(name: str) -> str:
 
 
 def test_resource_id_wins_across_languages():
-    fr, en = parse_dump(load("messages_list_3.xml")), parse_dump(load("messages_list_en.xml"))
+    fr, en = (
+        parse_dump(load("messages_list_3.xml")),
+        parse_dump(load("messages_list_en.xml")),
+    )
     fab = next(n for n in iter_nodes(fr) if n.resource_id.endswith("start_chat_fab"))
     sel = build_selector(fab, {}, "fr-FR")
     assert resolve_selector(sel, en, {}, "en-US").resource_id == fab.resource_id
@@ -24,7 +27,9 @@ def test_text_template_resolves_with_new_value():
     sel = build_selector(row, {"contact": "Paul"}, "fr-FR")
     assert sel.text == "{contact}"
     other = next(n for n in iter_nodes(root) if n.text == "Marie")
-    assert resolve_selector(sel, root, {"contact": "Marie"}, "fr-FR").index == other.index
+    assert (
+        resolve_selector(sel, root, {"contact": "Marie"}, "fr-FR").index == other.index
+    )
 
 
 def test_literal_text_not_used_in_other_language():
@@ -40,7 +45,10 @@ def test_literal_text_not_used_in_other_language():
 def test_compose_structural_path():
     root = parse_dump(load("compose_no_ids.xml"))
     node = [n for n in iter_nodes(root) if n.clickable][3]
-    assert resolve_selector(build_selector(node, {}, None), root, {}, None).index == node.index
+    assert (
+        resolve_selector(build_selector(node, {}, None), root, {}, None).index
+        == node.index
+    )
 
 
 def test_structural_path_format():
@@ -62,7 +70,9 @@ def test_structural_path_anchored_on_nearest_id_ancestor():
 
 def test_node_with_own_id_is_anchored_on_ancestor_not_itself():
     root = parse_dump(load("messages_list_3.xml"))
-    row = next(n for n in iter_nodes(root) if n.resource_id.endswith("conversation_row"))
+    row = next(
+        n for n in iter_nodes(root) if n.resource_id.endswith("conversation_row")
+    )
     assert structural_path(row) == (
         "#com.google.android.apps.messaging:id/conversation_list/ViewGroup[0]"
     )
@@ -128,9 +138,16 @@ def test_templated_absent_value_returns_none_multi_row():
 def test_templated_absent_value_returns_none_single_row():
     root = parse_dump(load("messages_list_3.xml"))
     sel = _paul_selector(root)
-    lst = next(n for n in iter_nodes(root) if n.resource_id.endswith("conversation_list"))
+    lst = next(
+        n for n in iter_nodes(root) if n.resource_id.endswith("conversation_list")
+    )
     lst.children = lst.children[:1]  # only the Paul row remains
-    assert len([n for n in iter_nodes(root) if n.resource_id.endswith("conversation_name")]) == 1
+    assert (
+        len(
+            [n for n in iter_nodes(root) if n.resource_id.endswith("conversation_name")]
+        )
+        == 1
+    )
     assert resolve_selector(sel, root, {"contact": "Absent"}, "fr-FR") is None
     assert resolve_selector(sel, root, {"contact": "Paul"}, "fr-FR").text == "Paul"
 

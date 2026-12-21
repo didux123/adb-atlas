@@ -3,6 +3,7 @@ from pathlib import Path
 
 import pytest
 from sqlalchemy import func, select, update
+from sqlalchemy.exc import IntegrityError
 
 from adb_atlas.knowledge.models import Run, Screen, utcnow
 from adb_atlas.recipe import RecipeStep
@@ -223,3 +224,57 @@ def test_run_steps_and_reads(store, screen):
 
 def test_notify_noop_on_sqlite(store):
     store.notify("screen", {"id": 1})
+
+
+def test_goal_scope_requires_goal(store, screen):
+    for bad in (None, ""):
+        with pytest.raises(ValueError):
+            store.save_policy(goal=bad, screen_id=screen.id, recipe=[], scope="goal")
+
+
+def test_global_scope_requires_no_goal(store, screen):
+    with pytest.raises(ValueError):
+        store.save_policy(goal="G", screen_id=screen.id, recipe=[], scope="global")
+
+
+def test_sqlite_partial_unique_index(store, screen):
+    from adb_atlas.knowledge.models import Policy
+
+    def row(active):
+        return Policy(
+            scope="goal", goal="G", screen_id=screen.id, recipe=[], active=active
+        )
+
+    with store._sessions.begin() as s:
+        s.add_all([row(False), row(False), row(True)])  # inactive duplicates are fine
+    with pytest.raises(IntegrityError), store._sessions.begin() as s:
+        s.add(row(True))
+
+
+class _Spy:
+    def __init__(self, store):
+        self.calls = []
+        orig = store._notify
+
+        def spy(session, event, payload):
+            self.calls.append((event, payload))
+            orig(session, event, payload)
+
+        store._notify = spy
+
+
+def test_notify_existing_screen_and_variant(store, fp_list, fp_list_with_banner):
+    s = store.upsert_screen(fp_list, PKG, ".Main", **KW)
+    spy = _Spy(store)
+    store.upsert_screen(fp_list, PKG, ".Main", **KW)
+    store.match_screen(fp_list_with_banner, PKG, ".Main", 0.85)
+    assert spy.calls == [("screen", {"id": s.id}), ("screen", {"id": s.id})]
+
+
+def test_expire_notifies_per_run(store):
+    ids = [store.create_run("d", "G", {}) for _ in range(2)]
+    with store._sessions.begin() as s:
+        s.execute(update(Run).values(updated_at=utcnow() - timedelta(hours=2)))
+    spy = _Spy(store)
+    assert store.expire_stale_runs(timedelta(minutes=30)) == 2
+    assert sorted(p["id"] for e, p in spy.calls if e == "run") == sorted(ids)

@@ -98,7 +98,7 @@ class Policy(Base):
 
     __table_args__ = (
         Index("ix_policies_lookup", "screen_id", "active"),
-        # at most one active policy per (scope, goal, screen); partial index is PG-only
+        # at most one active policy per (scope, goal, screen)
         Index(
             "uq_policies_active",
             "scope",
@@ -106,7 +106,8 @@ class Policy(Base):
             "screen_id",
             unique=True,
             postgresql_where=text("active"),
-        ).ddl_if(dialect="postgresql"),
+            sqlite_where=text("active"),
+        ),
     )
 
 

@@ -42,7 +42,11 @@ def png(name: str) -> bytes:
 
 def sparse_fp(shot: bytes) -> Fingerprint:
     return compute_fingerprint(
-        parse_dump(load("game_sparse.xml")), "com.game", None, (1080, 2400), screenshot=shot
+        parse_dump(load("game_sparse.xml")),
+        "com.game",
+        None,
+        (1080, 2400),
+        screenshot=shot,
     )
 
 
@@ -56,7 +60,10 @@ def test_language_does_not_matter():
 
 def test_different_screens_differ():
     assert fp("messages_list_3.xml").key != fp("conversation_empty.xml").key
-    assert similarity(fp("messages_list_3.xml").paths, fp("conversation_empty.xml").paths) < 0.85
+    assert (
+        similarity(fp("messages_list_3.xml").paths, fp("conversation_empty.xml").paths)
+        < 0.85
+    )
 
 
 def test_activity_is_part_of_key():
@@ -74,7 +81,9 @@ def test_non_sparse_has_no_phash():
 
 
 def test_sparse_without_screenshot_falls_back_to_structure():
-    f = compute_fingerprint(parse_dump(load("game_sparse.xml")), "com.game", None, (1080, 2400))
+    f = compute_fingerprint(
+        parse_dump(load("game_sparse.xml")), "com.game", None, (1080, 2400)
+    )
     assert not f.sparse and not f.key.startswith("phash:")
 
 
@@ -101,7 +110,9 @@ def _key(root):
 
 def test_decorative_row_variants_do_not_matter():
     root = parse_dump(load("messages_list_30.xml"))
-    rows = [n for n in iter_nodes(root) if n.resource_id.endswith(":id/conversation_row")]
+    rows = [
+        n for n in iter_nodes(root) if n.resource_id.endswith(":id/conversation_row")
+    ]
     for row in rows[:2]:
         row.children.append(
             UiNode(
@@ -120,6 +131,8 @@ def test_decorative_row_variants_do_not_matter():
 def test_cell_matters_outside_lists():
     root = parse_dump(load("messages_list_3.xml"))
     base = _key(root)
-    fab = next(n for n in iter_nodes(root) if n.resource_id.endswith(":id/start_chat_fab"))
+    fab = next(
+        n for n in iter_nodes(root) if n.resource_id.endswith(":id/start_chat_fab")
+    )
     fab.bounds = (30, 2050, 290, 2250)
     assert _key(root) != base

@@ -3,7 +3,12 @@ import pytest
 from adb_atlas.contract import File, Secret
 from adb_atlas.templates import literal_leaks, render, templatize
 
-V = {"contact": "Paul", "message": "Salut à toi", "code": Secret("9876"), "photo": File(path="/tmp/plage.jpg")}
+V = {
+    "contact": "Paul",
+    "message": "Salut à toi",
+    "code": Secret("9876"),
+    "photo": File(path="/tmp/plage.jpg"),
+}
 
 
 def test_render_resolves_all_kinds():

@@ -39,7 +39,9 @@ def build_selector(
         resource_id=node.resource_id or None,
         structural_path=structural_path(node),
         text=templatize(node.text, variables) if node.text else None,
-        content_desc=templatize(node.content_desc, variables) if node.content_desc else None,
+        content_desc=templatize(node.content_desc, variables)
+        if node.content_desc
+        else None,
         class_name=node.class_name or None,
         locale=locale,
     )
@@ -49,7 +51,9 @@ def _norm(value: str) -> str:
     return value.strip().casefold()
 
 
-def _rendered(sel: Selector, variables: Mapping[str, VariableValue]) -> tuple[str | None, str | None]:
+def _rendered(
+    sel: Selector, variables: Mapping[str, VariableValue]
+) -> tuple[str | None, str | None]:
     """Rendered (text, desc); raises KeyError when a variable is missing."""
     text = render(sel.text, variables) if sel.text else None
     desc = render(sel.content_desc, variables) if sel.content_desc else None
@@ -90,7 +94,9 @@ def resolve_selector(
         elif cands and has_text:
             cands = [n for n in cands if _text_matches(n, text, desc)] or cands
         if len(cands) > 1 and sel.structural_path:
-            cands = [n for n in cands if structural_path(n) == sel.structural_path] or cands
+            cands = [
+                n for n in cands if structural_path(n) == sel.structural_path
+            ] or cands
         if cands:
             return cands[0]
 

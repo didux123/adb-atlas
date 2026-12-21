@@ -57,13 +57,21 @@ def _signature(node: UiNode, cell: str | None) -> str:
 
 def _is_interactive(node: UiNode) -> bool:
     return (
-        node.clickable or node.long_clickable or node.editable or node.checkable or node.scrollable
+        node.clickable
+        or node.long_clickable
+        or node.editable
+        or node.checkable
+        or node.scrollable
     )
 
 
-def _collect(node: UiNode, prefix: str, screen_size: tuple[int, int], out: set[str]) -> None:
-    path = f"{prefix}/{_signature(node, _cell(node, screen_size))}" if prefix else (
-        _signature(node, _cell(node, screen_size))
+def _collect(
+    node: UiNode, prefix: str, screen_size: tuple[int, int], out: set[str]
+) -> None:
+    path = (
+        f"{prefix}/{_signature(node, _cell(node, screen_size))}"
+        if prefix
+        else (_signature(node, _cell(node, screen_size)))
     )
     out.add(path)
     _collect_children(node, path, screen_size, out)
@@ -86,7 +94,9 @@ def _collect_children(
             out |= sub
 
 
-def _collect_row(node: UiNode, prefix: str, out: set[str], always: bool = False) -> None:
+def _collect_row(
+    node: UiNode, prefix: str, out: set[str], always: bool = False
+) -> None:
     """Canonical row: own signature plus interactive descendants only, no cell."""
     keep = always or _is_interactive(node)
     path = prefix

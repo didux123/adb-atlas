@@ -61,7 +61,9 @@ def test_bounds_and_flags_parsed():
 
 def test_sibling_rank_counts_same_class_only():
     root = parse_dump(load("messages_list_3.xml"))
-    rows = [n for n in iter_nodes(root) if n.resource_id.endswith(":id/conversation_row")]
+    rows = [
+        n for n in iter_nodes(root) if n.resource_id.endswith(":id/conversation_row")
+    ]
     assert [r.sibling_rank for r in rows] == [0, 1, 2]
     assert [r.children[1].text for r in rows] == ["Paul", "Marie", "Julien"]
     # TextViews inside a row: ranks restart per parent
@@ -95,14 +97,25 @@ def test_interactive_nodes_messages_list():
 def test_fixture_requirements():
     root = parse_dump(load("messages_list_3.xml"))
     assert any(n.resource_id.endswith(":id/start_chat_fab") for n in iter_nodes(root))
-    assert len([n for n in iter_nodes(parse_dump(load("messages_list_30.xml")))
-                if n.resource_id.endswith(":id/conversation_row")]) == 30
+    assert (
+        len(
+            [
+                n
+                for n in iter_nodes(parse_dump(load("messages_list_30.xml")))
+                if n.resource_id.endswith(":id/conversation_row")
+            ]
+        )
+        == 30
+    )
     nodes = interactive_nodes(parse_dump(load("compose_no_ids.xml")))
     assert len([n for n in nodes if n.clickable and not n.resource_id]) == 6
 
 
 def test_local_state_changes_when_field_filled():
-    a, b = parse_dump(load("conversation_empty.xml")), parse_dump(load("conversation_filled.xml"))
+    a, b = (
+        parse_dump(load("conversation_empty.xml")),
+        parse_dump(load("conversation_filled.xml")),
+    )
     assert local_state(a) != local_state(b)
 
 
@@ -140,8 +153,8 @@ def test_compact_elements_indexes_match_nodes():
 def test_compact_elements_format():
     lines = compact_elements(parse_dump(load("popup_rate_app.xml")))
     line = next(l for l in lines if 'text="Noter"' in l)
-    assert line.endswith('[560,1300,940,1440] clickable')
-    assert ' Button ' in line and 'id="android:id/button1"' in line
+    assert line.endswith("[560,1300,940,1440] clickable")
+    assert " Button " in line and 'id="android:id/button1"' in line
 
 
 def test_compact_elements_disabled_and_password():

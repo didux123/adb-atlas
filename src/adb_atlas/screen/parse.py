@@ -155,7 +155,9 @@ def _has_area(n: UiNode) -> bool:
 
 
 def is_loading(root: UiNode) -> bool:
-    spinner = any(n.class_name.endswith("ProgressBar") and _has_area(n) for n in iter_nodes(root))
+    spinner = any(
+        n.class_name.endswith("ProgressBar") and _has_area(n) for n in iter_nodes(root)
+    )
     if not spinner:
         return False
     static = [n for n in interactive_nodes(root) if not n.scrollable]
