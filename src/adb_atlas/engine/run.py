@@ -17,16 +17,10 @@ from adb_atlas.contract import (
 )
 from adb_atlas.engine import serve
 from adb_atlas.engine.discover import HISTORY_SIZE, Discovery
+from adb_atlas.engine.observe import observe
 from adb_atlas.engine.state import Ledger, ObsContext, Pending, Recipe, Source
 from adb_atlas.knowledge.store import AtlasStore
 from adb_atlas.recipe import RecipeStep
-from adb_atlas.screen.parse import (
-    InvalidDump,
-    is_loading,
-    local_state,
-    parse_dump,
-    scroll_content,
-)
 
 if TYPE_CHECKING:
     from adb_atlas.atlas import AtlasConfig
@@ -76,6 +70,10 @@ class Run(Discovery):
         self._provided_on: str | None = None  # screen where provide() was called
         self._transition_from: tuple[int, RecipeStep] | None = None
         self._last_recipe: tuple[int, int] | None = None  # (policy, screen)
+        # a goal-completing recipe ended: done once its terminal screen shows
+        # (None: not learned yet, the AI checks the screen)
+        self._expecting = False
+        self._expected_terminal: int | None = None
         self._content: str | None = None  # previous observation's scroll_content
         self._content_moved = False
         self._held_transition: tuple[int, RecipeStep] | None = None
@@ -85,7 +83,7 @@ class Run(Discovery):
     def next_step(self, obs: Observation) -> Action:
         self._check_open()
         self._failed_now = set()
-        ctx = self._observe(obs)
+        ctx = observe(obs, self._store, self._config)
         if self._steps >= self._config.max_steps:
             current = ctx if isinstance(ctx, ObsContext) else None
             return self._terminal(
@@ -98,28 +96,6 @@ class Run(Discovery):
         self._ident, self._state, self._name = ctx.ident, ctx.state, ctx.name
         self._content = ctx.content
         return action
-
-    def _observe(self, obs: Observation) -> ObsContext | str:
-        try:
-            root = parse_dump(obs.ui_dump)
-        except InvalidDump:
-            return "invalid dump"
-        if is_loading(root):
-            return "loading"
-        fp = serve.fingerprint(root, obs, self._config.sparse_min_interactive)
-        screen = self._store.match_screen(
-            fp, obs.package, obs.activity, self._config.similarity_threshold
-        )
-        if screen is not None:
-            self._store.touch_screen(screen.id, obs.locale, obs.app_version)
-        return ObsContext(
-            obs=obs,
-            root=root,
-            fp=fp,
-            screen=screen,
-            state=local_state(root),
-            content=scroll_content(root),
-        )
 
     def report(self, outcome: Outcome) -> None:
         self._check_open()
@@ -220,15 +196,20 @@ class Run(Discovery):
         if recipe is not None:
             if recipe.pos >= len(recipe.steps):
                 self._recipe = None
-                if recipe.completes_goal:  # still active ⇒ last step was executed
-                    return self._terminal("done", "atlas", "goal completed", ctx)
                 same = ctx.screen_id == recipe.screen_id
-                if same and recipe.scope == "goal" and not looping:
+                if recipe.completes_goal or recipe.claims_goal:  # last step executed
+                    self._expecting = True
+                    self._expected_terminal = (
+                        recipe.terminal if recipe.completes_goal else None
+                    )
+                elif same and recipe.scope == "goal" and not looping:
                     return self._extend(ctx, recipe)
             elif ctx.screen_id == recipe.screen_id:
                 return self._serve(ctx)
             else:
                 self._recipe = None  # popup or error screen: re-evaluate
+        if self._expecting and (verdict := self._verify_goal(ctx)) is not None:
+            return verdict
         if looping:
             return self._ask(ctx, "loop")
         if ctx.screen is not None:
@@ -241,7 +222,10 @@ class Run(Discovery):
                     policy.completes_goal and policy.scope == "goal",
                     "atlas",
                     policy.scope,
+                    terminal=policy.terminal_screen_id,
                 )
+                if policy.scope == "goal":  # the flow moved on
+                    self._expecting = False
                 self._last_recipe = (policy.id, ctx.screen.id)
                 return self._serve(ctx)
         return self._ask(ctx, hint)

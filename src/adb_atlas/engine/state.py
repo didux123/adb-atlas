@@ -26,6 +26,8 @@ class Recipe:
     scope: str  # "goal" or "global" (obstacle)
     pos: int = 0  # next step to serve
     scrolls: int = 0  # swipes re-served in this screen visit (scroll-until-visible)
+    terminal: int | None = None  # screen proving the goal reached (completes_goal)
+    claims_goal: bool = False  # AI said its steps reach the goal: verify, then learn
 
 
 @dataclass

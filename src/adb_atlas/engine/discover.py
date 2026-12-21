@@ -12,7 +12,7 @@ from adb_atlas.ai.schema import (
 )
 from adb_atlas.contract import Action, VariableValue
 from adb_atlas.engine import serve
-from adb_atlas.engine.state import ObsContext, Recipe
+from adb_atlas.engine.state import Ledger, ObsContext, Recipe
 from adb_atlas.knowledge.store import AtlasStore, ScreenRecord
 from adb_atlas.recipe import RecipeStep
 
@@ -21,6 +21,7 @@ if TYPE_CHECKING:
 
 HISTORY_SIZE = 10
 EXTEND_HINT = "recipe finished, screen unchanged — what next?"
+GOAL_CHECK_HINT = "the steps meant to reach the goal were executed — is it reached?"
 
 
 class Discovery:
@@ -37,6 +38,9 @@ class Discovery:
     _transition_from: tuple[int, RecipeStep] | None
     _held_transition: tuple[int, RecipeStep] | None
     _last_recipe: tuple[int, int] | None
+    _ledger: Ledger
+    _expecting: bool
+    _expected_terminal: int | None
 
     def _known_screen(self, ctx: ObsContext, resp: NavigatorResponse) -> ScreenRecord:
         """Store the screen the AI just described, and the transition that led to it."""
@@ -75,6 +79,10 @@ class Discovery:
                     "failed", "ai", resp.impossible_reason, ctx, penalise=True
                 )
             if resp.goal_reached and not resp.actions:  # _close marks the last policy
+                last = self._ledger.last_goal_policy()
+                if last is not None:  # this screen proves the goal reached
+                    screen = self._known_screen(ctx, resp)
+                    self._store.set_terminal_screen(last, screen.id)
                 return self._terminal("done", "ai", "goal reached", ctx)
             converted = serve.convert_response(resp, ctx, self._variables)
             if isinstance(converted, str):
@@ -82,6 +90,19 @@ class Discovery:
                 continue
             return resp, *converted
         return self._terminal("failed", "atlas", f"invalid AI response: {hint}", ctx)
+
+    def _verify_goal(self, ctx: ObsContext) -> Action | None:
+        """A goal-completing recipe ended: Atlas, not the caller, decides done.
+
+        Known terminal screen → done without AI; another screen → None (normal
+        flow: obstacle, error...); terminal not learned yet → the AI checks.
+        """
+        if self._expected_terminal is None:
+            return self._ask(ctx, GOAL_CHECK_HINT)
+        if ctx.screen_id == self._expected_terminal:
+            self._expecting = False
+            return self._terminal("done", "atlas", "goal completed", ctx)
+        return None
 
     def _ask(self, ctx: ObsContext, hint: str | None) -> Action:
         out = self._consult(ctx, hint)
@@ -96,16 +117,20 @@ class Discovery:
         self, screen_id: int, resp: NavigatorResponse, steps: list[RecipeStep]
     ) -> None:
         scope = "global" if resp.is_obstacle else "goal"
-        completes = resp.goal_reached and scope == "goal"  # obstacles never complete
+        # completes_goal is learned only once the resulting screen proves it
+        claims = resp.goal_reached and scope == "goal"  # obstacles never complete
         policy = self._store.save_policy(
             goal=None if resp.is_obstacle else self.goal,
             screen_id=screen_id,
             recipe=serve.collapse_swipes(steps),
             scope=scope,
-            completes_goal=completes,
         )
+        if scope == "goal":
+            self._expecting = False  # the flow moved on
         # this visit serves the steps as given; the stored recipe is collapsed
-        self._recipe = Recipe(policy.id, screen_id, steps, completes, "ai", scope)
+        self._recipe = Recipe(
+            policy.id, screen_id, steps, False, "ai", scope, claims_goal=claims
+        )
         self._last_recipe = (policy.id, screen_id)
 
     def _repair(self, ctx: ObsContext) -> Action:
@@ -148,9 +173,8 @@ class Discovery:
         self._store.update_policy_recipe(
             recipe.policy_id, serve.collapse_swipes(recipe.steps)
         )
-        if resp.goal_reached:
-            recipe.completes_goal = True
-            self._store.mark_completes_goal(recipe.policy_id)
+        if resp.goal_reached:  # verified on the next screen, then learned
+            recipe.claims_goal = True
         self._recipe = recipe
         return self._serve(ctx, {offset + i: f for i, f in fresh.items()})
 

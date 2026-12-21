@@ -68,6 +68,7 @@ class PolicyRecord:
     failure: int
     consecutive_failures: int
     active: bool
+    terminal_screen_id: int | None = None
 
 
 def upgrade(db_url: str) -> None:
@@ -103,6 +104,7 @@ def _policy_record(row: Policy) -> PolicyRecord:
         failure=row.failure,
         consecutive_failures=row.consecutive_failures,
         active=row.active,
+        terminal_screen_id=row.terminal_screen_id,
     )
 
 
@@ -449,6 +451,16 @@ class AtlasStore:
             )
             self._notify(session, "policy", {"id": policy_id})
 
+    def set_terminal_screen(self, policy_id: int, screen_id: int) -> None:
+        """Remember the screen that shows this policy's goal reached."""
+        with self._sessions.begin() as session:
+            session.execute(
+                update(Policy)
+                .where(Policy.id == policy_id)
+                .values(terminal_screen_id=screen_id, updated_at=utcnow())
+            )
+            self._notify(session, "policy", {"id": policy_id})
+
     def update_policy_recipe(self, policy_id: int, recipe: list[RecipeStep]) -> None:
         with self._sessions.begin() as session:
             session.execute(
@@ -661,6 +673,7 @@ class AtlasStore:
                         "goal": p.goal,
                         "recipe": p.recipe,
                         "completes_goal": p.completes_goal,
+                        "terminal_screen_id": p.terminal_screen_id,
                         "source": p.source,
                         "success": p.success,
                         "failure": p.failure,

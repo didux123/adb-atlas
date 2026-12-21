@@ -181,7 +181,9 @@ def test_failed_from_next_step_confirms_nothing(atlas_factory, store):
 
 
 def test_done_from_next_step_confirms_automatically(atlas_factory, store):
-    nav = FakeNavigator([conversation_resp(goal_reached=True)])
+    nav = FakeNavigator(
+        [conversation_resp(goal_reached=True), resp("Conversation", goal_reached=True)]
+    )
     run = atlas_factory(nav).start_run("d", "G {message}", {"message": "ab"})
     a = run.next_step(obs("conversation_empty.xml"))
     run.next_step(obs("conversation_filled.xml"))
@@ -383,3 +385,84 @@ def test_secret_never_stored_or_sent(atlas_factory, store):
     assert SECRET not in dump_all_tables(store.engine)
     sent = json.dumps([r.model_dump(mode="json") for r in nav.requests])
     assert SECRET not in sent and "***" in sent
+
+
+# ---- terminal screen: Atlas decides the goal is reached -------------------------
+
+
+def _learn_terminal(atlas):
+    """Conversation recipe, then the list shows: the AI says the goal is reached."""
+    run = atlas.start_run("d", "G {message}", {"message": "ab"})
+    typed = run.next_step(obs("conversation_empty.xml"))
+    run.report(Outcome(ok=True))
+    sent = run.next_step(obs("conversation_filled.xml"))
+    run.report(Outcome(ok=True))
+    assert sent.type == "tap" and run.status == "running"
+    done = run.next_step(obs("messages_list_3.xml"))
+    return run, typed.screen_id, done
+
+
+def _terminal_nav(*extra):
+    return FakeNavigator(
+        [
+            conversation_resp(goal_reached=True),
+            resp("Liste", goal_reached=True),
+            *extra,
+        ]
+    )
+
+
+def _replay_until_sent(atlas):
+    run = atlas.start_run("d", "G {message}", {"message": "cd"})
+    assert run.next_step(obs("conversation_empty.xml")).source == "atlas"
+    run.report(Outcome(ok=True))
+    assert run.next_step(obs("conversation_filled.xml")).type == "tap"
+    run.report(Outcome(ok=True))
+    return run
+
+
+def test_learning_run_verifies_goal_and_records_terminal(atlas_factory, store):
+    nav = _terminal_nav()
+    run, conv, done = _learn_terminal(atlas_factory(nav))
+    assert done.type == "done" and done.source == "ai" and run.status == "done"
+    assert len(nav.requests) == 2
+    p = policy(store, conv)
+    assert p["completes_goal"] is True and p["success"] == 1
+    assert p["terminal_screen_id"] == done.screen_id != conv
+
+
+def test_replay_done_on_terminal_screen_without_ai(atlas_factory):
+    nav = _terminal_nav()
+    atlas = atlas_factory(nav)
+    _learn_terminal(atlas)
+    run = _replay_until_sent(atlas)
+    done = run.next_step(obs("messages_list_3.xml"))
+    assert done.type == "done" and done.source == "atlas" and run.status == "done"
+    assert len(nav.requests) == 2  # no AI call in the replay run
+
+
+def test_replay_popup_instead_of_terminal_is_not_done(atlas_factory, store):
+    later = idx_of("popup_rate_app.xml", rid="button2")
+    nav = _terminal_nav(resp("Noter", actions=[ai_tap(later)], is_obstacle=True))
+    atlas = atlas_factory(nav)
+    _learn_terminal(atlas)
+    run = _replay_until_sent(atlas)
+    popup = run.next_step(obs("popup_rate_app.xml"))
+    assert popup.type == "tap" and run.status == "running"
+    run.report(Outcome(ok=True))
+    done = run.next_step(obs("messages_list_3.xml"))
+    assert done.type == "done" and done.source == "atlas"
+    assert len(nav.requests) == 3  # only the obstacle was asked
+
+
+def test_legacy_completing_policy_asks_ai(atlas_factory, store):
+    nav = _terminal_nav(resp("Liste", goal_reached=True))
+    atlas = atlas_factory(nav)
+    _, conv, _ = _learn_terminal(atlas)
+    with store.engine.begin() as conn:
+        conn.execute(text("UPDATE policies SET terminal_screen_id = NULL"))
+    run = _replay_until_sent(atlas)
+    done = run.next_step(obs("messages_list_3.xml"))
+    assert done.type == "done" and done.source == "ai" and len(nav.requests) == 3
+    assert nav.requests[-1].hint is not None and "goal" in nav.requests[-1].hint
+    assert policy(store, conv)["terminal_screen_id"] == done.screen_id

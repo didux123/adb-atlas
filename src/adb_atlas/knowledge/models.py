@@ -86,6 +86,10 @@ class Policy(Base):
     screen_id: Mapped[int] = mapped_column(ForeignKey("screens.id", ondelete="CASCADE"))
     recipe: Mapped[list[Any]] = mapped_column(Json, default=list)
     completes_goal: Mapped[bool] = mapped_column(Boolean, default=False)
+    # screen showing the goal reached (Atlas declares done only when it sees it)
+    terminal_screen_id: Mapped[int | None] = mapped_column(
+        ForeignKey("screens.id", ondelete="SET NULL")
+    )
     source: Mapped[str] = mapped_column(String(16), default="ai")
     success: Mapped[int] = mapped_column(Integer, default=0)
     failure: Mapped[int] = mapped_column(Integer, default=0)

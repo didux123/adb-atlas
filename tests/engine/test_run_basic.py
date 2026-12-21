@@ -50,7 +50,9 @@ def test_unknown_screen_asks_ai_then_replays_without_ai(atlas_factory):
 
 
 def test_recipe_served_one_action_at_a_time(atlas_factory):
-    nav = FakeNavigator([conversation_resp(goal_reached=True)])
+    nav = FakeNavigator(
+        [conversation_resp(goal_reached=True), resp("Conversation", goal_reached=True)]
+    )
     run = atlas_factory(nav).start_run("d", "G {message}", {"message": "Salut à toi"})
     a1 = run.next_step(obs("conversation_empty.xml"))
     run.report(Outcome(ok=True))
@@ -59,8 +61,8 @@ def test_recipe_served_one_action_at_a_time(atlas_factory):
     run.report(Outcome(ok=True))
     assert a2.type == "tap" and len(nav.requests) == 1
     assert a2.target.selector.resource_id.endswith("send_message_button_icon")
-    done = run.next_step(obs("conversation_empty.xml"))
-    assert done.type == "done" and run.status == "done"
+    done = run.next_step(obs("conversation_empty.xml"))  # the AI verifies the goal
+    assert done.type == "done" and run.status == "done" and len(nav.requests) == 2
 
 
 def test_popup_mid_recipe_is_global_obstacle(atlas_factory, store):
@@ -151,12 +153,13 @@ def test_goal_reached_without_actions_marks_last_policy(atlas_factory, store):
     assert policies[0]["completes_goal"] is True
 
 
-def test_goal_reached_with_actions_saves_completing_policy(atlas_factory, store):
+def test_goal_reached_with_actions_is_not_completing_yet(atlas_factory, store):
     nav = FakeNavigator([conversation_resp(goal_reached=True)])
     run = atlas_factory(nav).start_run("d", "G {message}", {"message": "x y"})
     a = run.next_step(obs("conversation_empty.xml"))
     policy = store.screen_detail(a.screen_id)["policies"][0]
-    assert policy["completes_goal"] is True and policy["scope"] == "goal"
+    # learned only once the resulting screen proves the goal reached
+    assert policy["completes_goal"] is False and policy["scope"] == "goal"
     assert policy["recipe"][0]["text_template"] == "{message}"
 
 
