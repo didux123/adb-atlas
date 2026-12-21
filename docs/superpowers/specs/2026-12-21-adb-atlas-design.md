@@ -300,6 +300,21 @@ captures potentiellement personnelles).
   différents peuvent avoir la même empreinte ; la similarité géométrique et le nom d'activité
   limitent le risque, et la page web permet de repérer ces collisions.
 
+### 5.10 Fiche appareil et commandes en liste fermée (ajout du 2026-12-21, décision de Maxence)
+
+- **Fiche appareil dans la base commune** : pour chaque téléphone (`device_id`), Atlas garde
+  modèle, fabricant, version d'Android, langue, taille d'écran et **liste des apps lançables**
+  (package, version si connue), avec la date de mise à jour. Visible sur la page web.
+- **L'IA reçoit la liste des apps installées** et doit **préférer `launch_app`** (package de la
+  liste) à toute recherche sur l'écran d'accueil quand l'app visée n'est pas au premier plan.
+  Un `launch_app` vers un package absent de la liste connue est refusé (relance de l'IA).
+- **Questions au téléphone, en liste fermée** : nouvelle action `query` (`installed_apps`,
+  `current_app`, `device_info`). L'appelant exécute et renvoie le résultat via
+  `run.report(Outcome(ok=True, data=...))` ; Atlas met à jour la fiche appareil et transmet la
+  réponse à l'IA à l'étape suivante.
+- **Pas de shell libre ni de liens profonds** : les textes à l'écran viennent de n'importe qui
+  (risque d'injection) et les liens profonds ne sont pas connus.
+
 ## 6. Décisions prises
 
 1. Atlas décide, l'appelant exécute (sauf pilote de test).
