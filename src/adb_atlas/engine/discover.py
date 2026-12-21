@@ -128,11 +128,18 @@ class Discovery:
             and not resp.is_obstacle
             and not resp.screen_instance
             and not ctx.screen.is_home
+            and not ctx.screen.is_obstacle  # a stored obstacle stays one
+            and not self._instance_screen(ctx.screen)
         ):
             self._store.set_screen_home(ctx.screen.id, True)
             ctx.screen = replace(ctx.screen, is_home=True)
         self._record_transition(ctx.screen.id)
         return ctx.screen
+
+    def _instance_screen(self, screen: ScreenRecord) -> bool:
+        """A screen specific to a variable instance (a conversation): never home."""
+        fx = self._store.goal_side_effect_steps(screen.package)
+        return screen.id in fx.instance_screens
 
     def _consult(self, ctx: ObsContext, hint: str | None, resume: Resume) -> Consulted:
         """Ask the AI; terminal answers and queries come back as an Action, recipes

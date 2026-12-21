@@ -141,7 +141,8 @@ class Atlas:
         frequent launch_app transition, else its first screen. None if the app is
         unknown. A wrong flag is cleared with `store.set_screen_home(id, False)`."""
         screens, transitions = self.store.app_graph(package)
-        return default_root(screens, transitions)
+        instance = self.store.goal_side_effect_steps(package).instance_screens
+        return default_root(screens, transitions, instance)
 
     def find_screens(self, package: str, query: str = "") -> list[ScreenRecord]:
         """Screens of the app whose name or description contains `query` (any case)."""

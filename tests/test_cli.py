@@ -637,6 +637,65 @@ def test_navigate_home_cold_launch_full_loop(monkeypatch, store):
     assert nav.requests == []
 
 
+def test_screens_command_lists_and_sets_home(monkeypatch, store):
+    from adb_atlas.screen.fingerprint import Fingerprint
+
+    kw = {
+        "description": "",
+        "thumbnail": None,
+        "elements": [],
+        "locale": None,
+        "app_version": None,
+    }
+    a = store.upsert_screen(
+        Fingerprint("k-a", frozenset({"a"}), False),
+        "com.x",
+        None,
+        name="Liste",
+        is_obstacle=False,
+        **kw,
+    ).id
+    b = store.upsert_screen(
+        Fingerprint("k-b", frozenset({"b"}), False),
+        "com.x",
+        None,
+        name="Popup",
+        is_obstacle=True,
+        **kw,
+    ).id
+    other = store.upsert_screen(
+        Fingerprint("k-c", frozenset({"c"}), False),
+        "com.y",
+        None,
+        name="Ailleurs",
+        is_obstacle=False,
+        **kw,
+    ).id
+    atlas = Atlas(AtlasConfig(db_url=store.db_url), store=store)
+    monkeypatch.setattr(cli_mod, "make_atlas", lambda max_steps=None: atlas)
+
+    r = runner.invoke(app, ["screens", "--app", "com.x"])
+    assert r.exit_code == 0, r.output
+    assert f"{a}\tListe" in r.output and f"{b}\tPopup" in r.output
+    assert (
+        "obstacle" in r.output and "🏠" not in r.output and "Ailleurs" not in r.output
+    )
+
+    r = runner.invoke(app, ["screens", "--app", "com.x", "--set-home", str(a)])
+    assert r.exit_code == 0, r.output
+    assert store.get_screen(a).is_home is True and "🏠" in r.output
+    r = runner.invoke(app, ["screens", "--app", "com.x", "--unset-home", str(a)])
+    assert r.exit_code == 0 and store.get_screen(a).is_home is False
+
+    # never another app's screen, never an unknown id
+    r = runner.invoke(app, ["screens", "--app", "com.x", "--set-home", str(other)])
+    assert r.exit_code == 1 and store.get_screen(other).is_home is False
+    r = runner.invoke(app, ["screens", "--app", "com.x", "--set-home", "999"])
+    assert r.exit_code == 1
+    r = runner.invoke(app, ["screens", "--app", "com.none"])
+    assert r.exit_code == 1 and "no known screen" in r.output
+
+
 # ---- §5.10: device profile -------------------------------------------------------
 
 

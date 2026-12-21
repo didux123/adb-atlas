@@ -322,10 +322,11 @@ Exemple d'enchaînement : exécuter un but (`run`), puis `atlas.navigate_home(de
 
 Beaucoup d'apps **reprennent leur dernier écran** au lancement (Messages rouvre la dernière conversation) : l'écran où arrive un `launch_app` n'est donc pas forcément l'accueil. Atlas s'appuie sur l'IA, pour n'importe quelle app :
 
-- à chaque réponse, l'IA dit si l'écran est l'**écran principal de l'app** (`is_app_home` : celui qu'affiche un lancement à froid, liste principale, fil, tableau de bord ; jamais un détail, une conversation, un formulaire ou une popup). L'écran est alors marqué « accueil » (🏠 sur la page web). Ce marquage est **définitif** : un « non » ultérieur de l'IA ne l'enlève pas. Un marquage erroné s'enlève à la main : `atlas.store.set_screen_home(id_ecran, False)`. Un obstacle ou un écran propre à une instance n'est jamais marqué ;
+- à chaque réponse, l'IA dit si l'écran est l'**écran principal de l'app** (`is_app_home` : celui qu'affiche un lancement à froid, liste principale, fil, tableau de bord ; jamais un détail, une conversation, un formulaire ou une popup). L'écran est alors marqué « accueil » (🏠 sur la page web). Ce marquage est **définitif** : un « non » ultérieur de l'IA ne l'enlève pas. Un marquage erroné s'enlève à la main : `atlas screens --app PACKAGE --unset-home ID` (ou `atlas.store.set_screen_home(id_ecran, False)`). Un écran déjà enregistré comme obstacle, ou propre à une instance (une conversation), n'est jamais marqué ; si un écran marqué devient plus tard propre à une instance, son marquage est ignoré (choix de l'accueil, navigation, arbre web) ;
+- **Atlas existants** : les écrans appris avant cette version n'ont aucun marquage. L'ancienne règle (cible des `launch_app`) s'applique tant que l'IA n'a pas revu l'accueil ; une seule exécution d'apprentissage `atlas run --app PACKAGE …` suffit (le lancement à froid montre l'accueil à l'IA), ou `atlas screens --app PACKAGE --set-home ID` ;
 - `atlas.home_screen(pkg)` choisit un écran marqué « accueil » (le plus vu, puis le plus ancien) ; à défaut, la cible la plus fréquente des `launch_app`, puis le premier écran connu. L'arbre de la page web part du même écran.
 
-`navigate_home` (et `atlas navigate --home`) considère comme atteint **tout** écran « accueil » de l'app. Si aucun chemin sûr n'est connu, ou si l'écran courant est inconnu ou dans une autre app, Atlas émet **une seule fois** par navigation un `launch_app` à froid (`action.cold = True`) : **cela remet l'app à zéro** (un brouillon en cours peut être perdu). Ensuite, si l'écran affiché est l'accueil, c'est `done` ; s'il est connu, la navigation continue par le graphe (popup de démarrage par exemple) ; sinon, `failed` (« home not reached »). Le lancement à froid n'existe que pour aller à l'accueil : la navigation vers un autre écran (`navigate`) ne s'en sert jamais, et Atlas n'en décide jamais dans la recette d'un but (une étape `launch_app` apprise garde sa valeur `cold`).
+`navigate_home` (et `atlas navigate --home`) considère comme atteint **tout** écran « accueil » de l'app. Si aucun chemin sûr n'est connu, ou si l'écran courant est inconnu ou dans une autre app, Atlas émet **une seule fois** par navigation un `launch_app` à froid (`action.cold = True`) : **cela remet l'app à zéro** (un brouillon en cours peut être perdu). Un **obstacle global connu** d'un autre package (dialogue de permission système, demande d'app SMS par défaut) est d'abord fermé par sa recette, sans lancement à froid supplémentaire. Ensuite, si l'écran affiché est l'accueil, c'est `done` ; s'il est connu, la navigation continue par le graphe (popup de démarrage par exemple) ; sinon, `failed` (« home not reached »). Le lancement à froid n'existe que pour aller à l'accueil : la navigation vers un autre écran (`navigate`) ne s'en sert jamais, et Atlas n'en décide jamais dans la recette d'un but (une étape `launch_app` apprise garde sa valeur `cold`).
 
 ## Ligne de commande
 
@@ -349,6 +350,10 @@ uv run atlas run --device SERIAL --goal "Se connecter" --var login=moi \
 # Rejoindre un écran connu, sans IA
 uv run atlas navigate --device SERIAL --home --app com.google.android.apps.messaging
 uv run atlas navigate --device SERIAL --to 42
+
+# Écrans connus d'une app : id, nom, 🏠 accueil, obstacle ; corriger le marquage « accueil »
+uv run atlas screens --app com.google.android.apps.messaging
+uv run atlas screens --app com.google.android.apps.messaging --unset-home 12 --set-home 3
 
 # Fiches appareils stockées : id, modèle, Android, nombre d'apps, mise à jour
 uv run atlas devices

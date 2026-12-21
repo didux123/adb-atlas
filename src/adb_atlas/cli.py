@@ -384,6 +384,45 @@ def navigate(
 
 
 @app.command()
+def screens(
+    app_package: Annotated[str, typer.Option("--app", help="Package to list")],
+    set_home: Annotated[
+        int | None,
+        typer.Option("--set-home", help="Flag this screen id as the app's home"),
+    ] = None,
+    unset_home: Annotated[
+        int | None,
+        typer.Option("--unset-home", help="Clear a wrong home flag on this screen id"),
+    ] = None,
+) -> None:
+    """List the app's known screens (id, name, 🏠 home, obstacle); fix home flags."""
+    atlas = make_atlas()
+    store = atlas.store
+    rows, _ = store.app_graph(app_package)
+    if not rows:
+        typer.echo(f"no known screen for {app_package}", err=True)
+        raise typer.Exit(1)
+    ids = {s.id for s in rows}
+    for screen_id, flag in ((set_home, True), (unset_home, False)):
+        if screen_id is None:
+            continue
+        if screen_id not in ids:
+            typer.echo(f"screen {screen_id} is not a screen of {app_package}", err=True)
+            raise typer.Exit(1)
+        store.set_screen_home(screen_id, flag)
+    if set_home is not None or unset_home is not None:
+        rows, _ = store.app_graph(app_package)
+    instance = store.goal_side_effect_steps(app_package).instance_screens
+    for s in rows:
+        flags = []
+        if s.is_home:
+            flags.append("🏠 (ignored: instance screen)" if s.id in instance else "🏠")
+        if s.is_obstacle:
+            flags.append("obstacle")
+        typer.echo(f"{s.id}\t{printable(s.name)}\t{' '.join(flags)}".rstrip())
+
+
+@app.command()
 def web(
     host: Annotated[str, typer.Option()] = "127.0.0.1",
     port: Annotated[int, typer.Option()] = 8765,

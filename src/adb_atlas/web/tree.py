@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from collections import deque
+from collections.abc import Collection
 from dataclasses import dataclass, field
 from typing import Any
 
@@ -24,6 +25,7 @@ def build_tree(
     screens: list[ScreenRecord],
     transitions: list[dict[str, Any]],
     root_id: int | None = None,
+    instance_screens: Collection[int] = (),
 ) -> list[TreeNode]:
     if not screens:
         return []
@@ -40,7 +42,8 @@ def build_tree(
 
     def make(sid: int) -> TreeNode:
         s = by_id[sid]
-        node = TreeNode(sid, s.name, s.is_obstacle, s.is_home)
+        home = s.is_home and sid not in instance_screens  # as home_screen() counts
+        node = TreeNode(sid, s.name, s.is_obstacle, home)
         placed[sid] = node
         return node
 
@@ -58,7 +61,11 @@ def build_tree(
                     queue.append(child)
         return top
 
-    start = root_id if root_id in by_id else default_root(screens, transitions)
+    start = (
+        root_id
+        if root_id in by_id
+        else default_root(screens, transitions, instance_screens)
+    )
     assert start is not None
     roots = [grow(start)]
     for s in sorted(screens, key=lambda s: s.id):

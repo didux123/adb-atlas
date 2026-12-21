@@ -96,7 +96,11 @@ def create_app(store: AtlasStore, poll_interval: float = POLL_INTERVAL) -> FastA
             request,
             "app.html",
             package=package,
-            roots=build_tree(screens, transitions),
+            roots=build_tree(
+                screens,
+                transitions,
+                instance_screens=store.goal_side_effect_steps(package).instance_screens,
+            ),
             names={s.id: s.name for s in screens},
             terminals=terminals,
             out_counts=out_counts,

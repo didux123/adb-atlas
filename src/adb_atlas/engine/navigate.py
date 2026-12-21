@@ -211,7 +211,13 @@ class NavigationRun:
         screen = ctx.screen
         if self._home_package is not None and (
             screen is None or screen.package != self._home_package
-        ):  # unknown screen or another app: only a fresh start leads home
+        ):  # unknown screen or another app: only a fresh start leads home, but a
+            # known global obstacle (permission dialog, default-SMS prompt) of any
+            # package is dismissed first
+            if screen is not None and self._streak < self._config.loop_threshold:
+                action = self._obstacle_step(ctx, screen)
+                if action is not None:
+                    return action
             return self._cold_launch(ctx)
         if screen is None:
             return self._terminal("failed", "unknown screen: no AI in navigation", ctx)
@@ -319,11 +325,15 @@ class NavigationRun:
             edges = [e for e in edges if e.key != edge.key]
 
     def _is_home(self, screen: ScreenRecord) -> bool:
-        return (
+        """A home screen of the app; a flag on an instance screen never counts."""
+        if not (
             self._home_package is not None
             and screen.is_home
             and screen.package == self._home_package
-        )
+        ):
+            return False
+        fx = self._store.goal_side_effect_steps(self._home_package)
+        return screen.id not in fx.instance_screens
 
     def _cold_launch(self, ctx: ObsContext) -> Action:
         """Force-stop and restart the app (home navigation only, at most once per

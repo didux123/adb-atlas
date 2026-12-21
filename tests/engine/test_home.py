@@ -4,6 +4,7 @@ import pytest
 from helpers import ai_tap, idx_of, obs, resp
 
 from adb_atlas import Atlas, AtlasConfig, Outcome
+from adb_atlas.ai.schema import AiAction
 from adb_atlas.contract import Action
 from adb_atlas.engine import serve
 from adb_atlas.knowledge.graph import default_root
@@ -26,7 +27,9 @@ def o(key: str, package: str = PKG):
     return obs(FIXTURE[key], package=package)
 
 
-def register(store, key: str, *, package: str = PKG, home: bool = False) -> int:
+def register(
+    store, key: str, *, package: str = PKG, home: bool = False, obstacle=False
+) -> int:
     ob = o(key, package)
     fp = serve.fingerprint(parse_dump(ob.ui_dump), ob, 3)
     sid = store.upsert_screen(
@@ -35,7 +38,7 @@ def register(store, key: str, *, package: str = PKG, home: bool = False) -> int:
         None,
         name=f"Screen {key}",
         description="",
-        is_obstacle=False,
+        is_obstacle=obstacle,
         thumbnail=None,
         elements=[],
         locale=None,
@@ -287,3 +290,81 @@ def test_transition_hash_ignores_default_cold(store):
         json.dumps(old, sort_keys=True, ensure_ascii=False).encode()
     ).hexdigest()
     assert _action_hash(warm) == expected  # same hash as before task 18
+
+
+# ---- review round 1: never on obstacle / instance screens ---------------------------
+
+
+def instance_policy(store, screen_id: int) -> None:
+    store.save_policy(
+        scope="goal",
+        goal="Envoyer {message} à {contact}",
+        screen_id=screen_id,
+        recipe=[RecipeStep(type="back")],
+        instance_templates=["{contact}"],
+    )
+
+
+def flagging_answer(name: str):
+    r = resp(name, actions=[AiAction(type="back")])
+    r.is_app_home = True
+    return r
+
+
+def test_stored_obstacle_screen_is_never_flagged(atlas_factory, store):
+    sid = register(store, "POPUP", obstacle=True)
+    nav = FakeNavigator([flagging_answer("Popup")])  # AI forgets it is a popup
+    atlas_factory(nav).start_run("d", "G", {}).next_step(o("POPUP"))
+    assert nav.requests  # the AI was asked
+    assert store.get_screen(sid).is_home is False
+
+
+def test_instance_screen_is_never_flagged(atlas_factory, store):
+    sid = register(store, "CONV")
+    instance_policy(store, sid)
+    nav = FakeNavigator([flagging_answer("Conversation")])
+    atlas_factory(nav).start_run("d", "Autre but", {}).next_step(o("CONV"))
+    assert nav.requests
+    assert store.get_screen(sid).is_home is False
+
+
+def test_existing_flag_on_instance_screen_is_ignored(store):
+    lst = register(store, "LIST")
+    conv = register(store, "CONV", home=True)  # flagged before it became instance
+    atlas, _ = nav_atlas(store)
+    assert atlas.home_screen(PKG) == conv
+    instance_policy(store, conv)
+    assert atlas.home_screen(PKG) == lst  # falls back to the old rule
+    nr = atlas.navigate_home("d", PKG)
+    a = nr.next_step(o("CONV"))
+    assert a.type == "launch_app" and a.cold  # not "done" on the conversation
+    from adb_atlas.web.tree import build_tree
+
+    screens, transitions = store.app_graph(PKG)
+    fx = store.goal_side_effect_steps(PKG)
+    roots = build_tree(screens, transitions, instance_screens=fx.instance_screens)
+    assert roots[0].screen_id == lst
+
+
+def test_home_navigation_dismisses_other_package_obstacle_before_cold_launch(store):
+    lst = register(store, "LIST", home=True)
+    register(store, "CONV")
+    pop = register(store, "POPUP", package="com.android.permission", obstacle=True)
+    policy = store.save_policy(
+        scope="global",
+        goal=None,
+        screen_id=pop,
+        recipe=[RecipeStep(type="back")],
+    )
+    store.confirm_policies([policy.id])
+    atlas, _ = nav_atlas(store)
+    nr = atlas.navigate_home("d", PKG)
+    assert nr.next_step(o("CONV")).type == "launch_app"  # the one cold launch
+    nr.report(Outcome(ok=True))
+    a = nr.next_step(o("POPUP", package="com.android.permission"))
+    assert a.type == "back" and a.reason.endswith("obstacle step 1/1")
+    nr.report(Outcome(ok=True))
+    done = nr.next_step(o("LIST"))
+    assert done.type == "done" and nr.target_screen_id == lst
+    types = [s["action"]["type"] for s in store.run_steps(nr.id)]
+    assert types == ["launch_app", "back", "done"]
