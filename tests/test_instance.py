@@ -261,3 +261,36 @@ def test_mismatch_hint_names_the_templates():
         "this screen is specific to {contact}: the shown instance does not match"
     )
     assert "{a}, {b}" in mismatch_hint(["{a}", "{b}"])
+
+
+# ---- fix round 1: stricter digit rule, exact node match ------------------------------
+
+
+@pytest.mark.parametrize(
+    "value, shown, ok",
+    [
+        ("123456", "12 34 56 78", False),  # not right-bounded
+        ("123456", "Order 123 456 789", False),
+        ("1123456789", "2123456789", False),  # same length: full equality
+        ("+33 6 12 34 56 78", "0612345678", True),  # lengths differ: trailing 9
+        ("0612345678", "+44 6 12 34 56 78", True),
+        ("0612345678", "06 12 34 56 789", False),
+        ("0612345678", "07 00 00 00 06 12 34 56 78", True),
+        ("123456", "Code 12 34 56", True),
+    ],
+)
+def test_digit_runs_are_right_bounded(value, shown, ok):
+    assert value_shown_in(value, shown) is ok
+
+
+def test_known_node_must_show_exactly_the_value():
+    ref = title_ref(header(EMPTY, "Paul"))
+    group = header(EMPTY, "Paul, Marie et Jean")
+    assert not instance_shown([ref], {"contact": "Paul"}, group)
+    assert instance_shown(["{contact}"], {"contact": "Paul"}, group)  # fallback
+    assert instance_shown([ref], {"contact": "paul"}, header(EMPTY, "Paul !"))
+    num = title_ref(header(EMPTY, "06 12 34 56 78"))
+    root = header(EMPTY, "+33 6 12 34 56 78")
+    assert instance_shown([num], {"contact": "0612345678"}, root)
+    root = header(EMPTY, "Paul 06 12 34 56 78")
+    assert not instance_shown([num], {"contact": "0612345678"}, root)

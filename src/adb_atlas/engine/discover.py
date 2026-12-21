@@ -89,6 +89,7 @@ class Discovery:
     if TYPE_CHECKING:  # provided by the Queries / Instances mixins and Run
 
         def _redact(self, text: str) -> str: ...
+        def _pin_instance(self, recipe: Recipe, ctx: ObsContext) -> None: ...
         def _instance_ok(self, nodes: Iterable[NodeLike], ctx: ObsContext) -> bool: ...
         def _goal_instance(
             self,
@@ -323,7 +324,7 @@ class Discovery:
             policy = self._store.save_policy(
                 goal=None if resp.is_obstacle else self.goal,
                 screen_id=screen_id,
-                recipe=serve.collapse_swipes(steps),
+                recipe=self._stored_steps(steps),
                 scope=scope,
                 instance_nodes=nodes,
             )
@@ -345,8 +346,16 @@ class Discovery:
             claims_goal=claims,
             instance=tuple(nodes),
             shadow=existing.id if existing is not None and policy_id is None else None,
+            serve_only=scope == "goal" and policy_id is None,
         )
+        self._pin_instance(self._recipe, ctx)
         self._last_recipe = (policy_id, screen_id)
+
+    def _stored_steps(self, steps: list[RecipeStep]) -> list[RecipeStep]:
+        """A recipe as stored: swipes collapsed, AI-written labels redacted."""
+        return [
+            serve.redact_step(s, self._variables) for s in serve.collapse_swipes(steps)
+        ]
 
     def _repair(self, ctx: ObsContext) -> Action:
         """No selector of the current step resolves: re-identify with the AI."""
@@ -365,7 +374,10 @@ class Discovery:
             else serve.merge_offset(recipe.steps, steps, fresh, recipe.pos)
         )
         if offset is None:  # replace (or, for an obstacle, add a global policy)
-            self._start_ai_recipe(ctx, screen.id, resp, steps)
+            # a serve-only recipe stays serve-only (R1: never overwrite the
+            # first-visit recipe); an obstacle answer is a separate policy
+            serve_only = recipe.serve_only and not resp.is_obstacle
+            self._start_ai_recipe(ctx, screen.id, resp, steps, serve_only=serve_only)
             return self._serve(ctx, fresh)
         recipe.steps = serve.merge_selectors(recipe.steps, steps, offset)
         self._update_ai_recipe(ctx, recipe, resp)
@@ -389,15 +401,18 @@ class Discovery:
             else []
         )
         recipe.instance = tuple(nodes)
-        if recipe.policy_id is None:  # already serve-only
+        self._pin_instance(recipe, ctx)
+        if recipe.serve_only or recipe.policy_id is None:  # already serve-only
+            recipe.serve_only = goal
             return
         if not self._instance_ok(nodes, ctx):
             recipe.shadow, recipe.policy_id = recipe.policy_id, None
+            recipe.serve_only = True
             return
         self._touched.add(recipe.policy_id)
         self._store.update_policy_recipe(
             recipe.policy_id,
-            serve.collapse_swipes(recipe.steps),
+            self._stored_steps(recipe.steps),
             instance_nodes=nodes if goal else None,
         )
 

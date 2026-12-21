@@ -30,7 +30,7 @@ class Replays:
     _last_recipe: tuple[int | None, int] | None
     _failed_pairs: set[tuple[int, int]]
     # (goal policy, screen) whose recipe was fully served in this run
-    _served_pairs: set[tuple[int, int]]
+    _served_pairs: dict[tuple[int, int], tuple[int, int]]
     _touched: set[int]  # policies created or updated in this run
     # a goal recipe interrupted by an obstacle, resumed when its screen returns
     _suspended: Recipe | None
@@ -42,6 +42,7 @@ class Replays:
         ) -> str | None: ...
 
         def _missing_package(self, steps: Any) -> str | None: ...
+        def _pin_instance(self, recipe: Recipe, ctx: ObsContext) -> None: ...
         def _serve(
             self, ctx: ObsContext, fresh: serve.Fresh | None = None
         ) -> Action: ...
@@ -62,14 +63,15 @@ class Replays:
         steps may have done that policy's effect (a send)."""
         if recipe.scope != "goal" or recipe.pos < 1:
             return
+        count = (min(recipe.pos, len(recipe.steps)), len(recipe.steps))
         if recipe.policy_id is not None:
-            self._served_pairs.add((recipe.policy_id, recipe.screen_id))
+            self._served_pairs[(recipe.policy_id, recipe.screen_id)] = count
         if (
             recipe.shadow is not None
             and recipe.pos >= len(recipe.steps)
             and any(step.type not in NAVIGATION_TYPES for step in recipe.steps)
         ):
-            self._served_pairs.add((recipe.shadow, recipe.screen_id))
+            self._served_pairs[(recipe.shadow, recipe.screen_id)] = count
 
     def _replayable(self, policy: PolicyRecord | None, ctx: ObsContext) -> bool:
         if policy is None or not policy.recipe:
@@ -105,5 +107,6 @@ class Replays:
             instance=policy.instance_nodes if goal else (),
             check_instance=goal and bool(policy.instance_nodes),
         )
+        self._pin_instance(self._recipe, ctx)
         self._last_recipe = (policy.id, ctx.screen.id)
         return self._serve(ctx)

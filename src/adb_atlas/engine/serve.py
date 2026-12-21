@@ -94,10 +94,34 @@ def masked_action(
     if redact is not None:
         if data.get("reason"):
             data["reason"] = redact(data["reason"])
-        missing = data.get("missing")
-        if missing and missing.get("description"):
-            missing["description"] = redact(missing["description"])
+        _redact_missing(data.get("missing"), redact)
     return data
+
+
+def _redact_missing(
+    missing: dict[str, Any] | None, redact: Callable[[str], str]
+) -> None:
+    """An AI-written input request: description and choice options masked."""
+    if not missing:
+        return
+    if missing.get("description"):
+        missing["description"] = redact(missing["description"])
+    if missing.get("options"):
+        missing["options"] = [redact(o) for o in missing["options"]]
+
+
+def redact_step(step: RecipeStep, variables: Mapping[str, VariableValue]) -> RecipeStep:
+    """A recipe step as stored: AI-written labels (field_role, input request
+    description and options) with secret values masked."""
+    redact = secret_redactor(variables)
+    if redact is None:
+        return step
+    data = step.model_dump(mode="json")
+    if data.get("field_role"):
+        data["field_role"] = redact(data["field_role"])
+    _redact_missing(data.get("missing"), redact)
+    _redact_missing(data.get("need"), redact)
+    return RecipeStep.model_validate(data)
 
 
 def secret_redactor(

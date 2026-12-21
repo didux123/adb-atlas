@@ -5,16 +5,19 @@ A screen such as a conversation has the same fingerprint whatever the contact.
 Its goal policy records, per template (``{contact}``), the *instance node*: the
 non-editable node that shows the instance (the conversation header), stored as a
 selector WITHOUT text (the value never reaches the atlas). Before a replay the
-rendered value is compared with that node only; without a known node, with the
-non-editable nodes outside scrollable containers (never the message history).
+rendered value is compared with that node only, and the node's whole text must
+BE the value (same tokens: "Paul" is not shown by "Paul, Marie et Jean"); without
+a known node, with the non-editable nodes outside scrollable containers (never
+the message history), where the value's tokens must be a contiguous run of a
+node's tokens ("Al" never matches "Salut", "Paul" never "Paulette").
 
-Token rule (after NFKD, diacritics dropped, casefold, punctuation = separator):
-the value's tokens must be a contiguous run of the node's tokens ("Al" never
-matches "Salut", "Paul" never "Paulette"). A digit-only value (a phone number, an
-id) is compared on digits: any contiguous run of digit tokens of the node, the
-trailing 9 digits when both have >= 9, else full equality ("+33 6 12 34 56 78"
-matches "06 12 34 56 78"). Values with fewer than 3 letters/digits (or fewer
-than 6 digits for a digit-only value) cannot be verified: never shown, the AI is
+Tokens: NFKD, diacritics dropped, casefold, punctuation = separator. A digit-only
+value (a phone number, an id) is compared on digits: a run of digit tokens that
+is right-bounded (no digit token follows it); same length → full equality,
+different lengths (a country prefix) → the trailing 9 digits when both have
+>= 9 ("+33 6 12 34 56 78" matches "06 12 34 56 78", "1123456789" never
+"2123456789"). Values with fewer than 3 letters/digits (or fewer than 6 digits
+for a digit-only value) cannot be verified: never shown, the AI is
 asked. A Secret is never shown, a File is checked by its file name.
 """
 
@@ -135,7 +138,9 @@ def verifiable(value: str) -> bool:
 
 
 def _digits_match(value: str, digits: str) -> bool:
-    if len(value) >= TRAILING_DIGITS and len(digits) >= TRAILING_DIGITS:
+    """Same length: full equality. Different lengths (a country prefix): the
+    trailing 9 digits, when both have at least 9."""
+    if len(value) != len(digits) and min(len(value), len(digits)) >= TRAILING_DIGITS:
         return value[-TRAILING_DIGITS:] == digits[-TRAILING_DIGITS:]
     return value == digits
 
@@ -150,25 +155,43 @@ def value_shown_in(value: str, text: str) -> bool:
     if digits is not None:
         for start in range(len(have)):
             joined = ""
-            for tok in have[start:]:
-                if not tok.isdigit():
+            for i in range(start, len(have)):
+                if not have[i].isdigit():
                     break
-                joined += tok
-                if _digits_match(digits, joined):
+                joined += have[i]
+                # right-bounded: the run ends here (no digit token follows)
+                bounded = i + 1 == len(have) or not have[i + 1].isdigit()
+                if bounded and _digits_match(digits, joined):
                     return True
         return False
     n = len(want)
     return any(have[i : i + n] == want for i in range(len(have) - n + 1))
 
 
-def node_shows(node: UiNode, value: str) -> bool:
-    return any(value_shown_in(value, t) for t in (node.text, node.content_desc) if t)
+def value_equals(value: str, text: str) -> bool:
+    """The instance node's whole text is the value: same tokens (a digit value:
+    the node is only digits, compared by the digit rule). 'Paul' never equals
+    'Paul, Marie et Jean' (a group conversation)."""
+    if not verifiable(value):
+        return False
+    want = tokens(value)
+    have = tokens(text)
+    digits = _digit_value(want)
+    if digits is not None:
+        joined = _digit_value(have)
+        return joined is not None and _digits_match(digits, joined)
+    return have == want
+
+
+def node_shows(node: UiNode, value: str, *, exact: bool = False) -> bool:
+    match = value_equals if exact else value_shown_in
+    return any(match(value, t) for t in (node.text, node.content_desc) if t)
 
 
 # ---- screen -------------------------------------------------------------------------
 
 
-def _in_scrollable(node: UiNode) -> bool:
+def in_scrollable(node: UiNode) -> bool:
     cur: UiNode | None = node
     while cur is not None:
         if cur.scrollable:
@@ -186,7 +209,7 @@ def candidate_nodes(root: UiNode) -> list[UiNode]:
         if not n.editable
         and n.package != SYSTEMUI_PACKAGE
         and (n.text or n.content_desc)
-        and not _in_scrollable(n)
+        and not in_scrollable(n)
     ]
 
 
@@ -221,8 +244,24 @@ def _shown(node: InstanceNode, value: str, root: UiNode) -> bool:
         found = resolve_instance_node(node.selector, root)
         if found is None or found.editable:
             return False
-        return node_shows(found, value)
+        return node_shows(found, value, exact=True)
     return any(node_shows(n, value) for n in candidate_nodes(root))
+
+
+def instance_snapshot(nodes: Iterable[NodeLike], root: UiNode) -> str:
+    """What shows the instance right now: the texts of the instance nodes (for a
+    template without node, of every candidate node). Two equal snapshots mean
+    the same instance is on screen, even when its value cannot be verified."""
+    parts: list[str] = []
+    for item in nodes:
+        node = as_node(item)
+        if node.selector is not None:
+            found = resolve_instance_node(node.selector, root)
+            shown = [found] if found is not None else []
+        else:
+            shown = candidate_nodes(root)
+        parts.append("\x1f".join(f"{n.text}\x1e{n.content_desc}" for n in shown))
+    return "\x1d".join(parts)
 
 
 def instance_shown(

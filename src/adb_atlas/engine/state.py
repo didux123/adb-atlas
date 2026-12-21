@@ -40,6 +40,14 @@ class Recipe:
     # serve-only recipe: the stored goal policy of the screen it stands in for,
     # marked served with it (a cycle never replays that policy blindly)
     shadow: int | None = None
+    # never stored, on any path (replace after repair, extend, merge): R1 cycle
+    # consults and answers given while the instance was not shown
+    serve_only: bool = False
+    # pinned when the recipe (or its instance) starts on the screen: the instance
+    # was verified then (every later step requires it again), else the snapshot
+    # of what showed it (every later step requires the same, see Instances)
+    instance_verified: bool = False
+    instance_snapshot: str = ""
 
 
 @dataclass

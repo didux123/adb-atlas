@@ -449,3 +449,245 @@ def test_interrupted_recipe_is_served_once_another_goal_screen_ran(
         run.report(Outcome(ok=True))
     assert a.type == "back" and ALREADY_SERVED_HINT in nav.requests[-1].hint
     assert len(sends(store, run)) == 1
+
+
+# ---- fix round 1 (task 16 review) ---------------------------------------------------
+
+
+def _resume_on(run, nav, other: str):
+    seen = []
+    for o in (conv(EMPTY, "06 12 34 56 78"), obs(POP), conv(FILLED, other)):
+        a = run.next_step(o)
+        seen.append((a.type, a.source))
+        run.report(Outcome(ok=True))
+    return seen
+
+
+def test_ai_recipe_resumed_on_another_instance_is_rechecked(atlas_factory, store):
+    """Review probe: type served on 06 12…, popup, the conversation returns on
+    07 77…: the send is never served blindly."""
+    nav = FakeNavigator(
+        [
+            conversation(),
+            resp("Popup", actions=[ai_tap(LATER)], is_obstacle=True),
+            resp("Conversation", actions=[BACK]),
+        ]
+    )
+    run = atlas_factory(nav).start_run(
+        "d", GOAL, {"contact": "0612345678", "message": "ab"}
+    )
+    seen = _resume_on(run, nav, "07 77 77 77 77")
+    assert seen[2] == ("back", "ai") and HINT in nav.requests[-1].hint
+    assert sends(store, run) == []
+
+
+def test_replayed_recipe_resumed_on_another_instance_is_rechecked(atlas_factory, store):
+    learn(
+        atlas_factory(FakeNavigator([conversation()])),
+        contact="0612345678",
+        title="06 12 34 56 78",
+    )
+    nav = FakeNavigator(
+        [
+            resp("Popup", actions=[ai_tap(LATER)], is_obstacle=True),
+            resp("Conversation", actions=[BACK]),
+        ]
+    )
+    run = atlas_factory(nav).start_run(
+        "d", GOAL, {"contact": "0612345678", "message": "ab"}
+    )
+    seen = _resume_on(run, nav, "07 77 77 77 77")
+    assert seen[0] == ("type_text", "atlas")
+    assert seen[2] == ("back", "ai") and HINT in nav.requests[-1].hint
+    assert sends(store, run) == []
+
+
+def test_ai_recipe_continuation_on_another_instance_is_rechecked(atlas_factory, store):
+    """Same screen, no obstacle: the instance changed between two steps."""
+    nav = FakeNavigator([conversation(), resp("Conversation", actions=[BACK])])
+    run = atlas_factory(nav).start_run(
+        "d", GOAL, {"contact": "0612345678", "message": "ab"}
+    )
+    assert run.next_step(conv(EMPTY, "06 12 34 56 78")).source == "ai"
+    run.report(Outcome(ok=True))
+    a = run.next_step(conv(FILLED, "07 77 77 77 77"))
+    assert (a.type, a.source) == ("back", "ai") and HINT in nav.requests[-1].hint
+
+
+def test_serve_only_recipe_repaired_never_overwrites_the_first_visit_recipe(
+    atlas_factory, store, monkeypatch
+):
+    """Review probe (R1): a serve-only recipe whose selector needs repair."""
+    from adb_atlas.engine import serve
+
+    nav = FakeNavigator(
+        [
+            resp("Liste", actions=[ai_tap(FAB)]),
+            resp("Conversation", actions=[ai_type(EDIT, "{message}"), ai_tap(SEND)]),
+            resp("Liste", actions=[ai_tap(FAB)]),
+            resp("Conversation", actions=[ai_type(EDIT, "{message}"), ai_tap(SEND)]),
+            resp("Conversation", actions=[BACK]),  # the repair answer
+        ]
+    )
+    run = atlas_factory(nav).start_run("d", "G {message}", {"message": "ab"})
+    for o in (LIST, EMPTY, FILLED, LIST, EMPTY):
+        a = run.next_step(obs(o))
+        run.report(Outcome(ok=True))
+    conv_screen = a.screen_id
+    monkeypatch.setattr(serve, "resolve_first", lambda *a, **k: None)
+    b = run.next_step(obs(FILLED))
+    assert b.type == "back" and nav.requests[-1].hint == "selector not found"
+    recipe = [s["type"] for s in active(store, conv_screen)["recipe"]]
+    assert recipe == ["type_text", "tap"]
+
+
+def test_group_conversation_never_proves_one_contact(atlas_factory, store):
+    """A known node must show exactly the value: 'Paul, Marie et Jean' ≠ Paul."""
+    learn(atlas_factory(FakeNavigator([conversation()])), contact="Paul", title="Paul")
+    nav = FakeNavigator([resp("Conversation", actions=[BACK])])
+    run = atlas_factory(nav).start_run("d", GOAL, {"contact": "Paul", "message": "z"})
+    a = run.next_step(conv(EMPTY, "Paul, Marie et Jean"))
+    assert (a.type, a.source) == ("back", "ai") and HINT in nav.requests[0].hint
+
+
+def test_already_served_hint_counts_the_executed_steps(atlas_factory, store):
+    nav = FakeNavigator(
+        [
+            resp("Conversation", actions=THREE),
+            resp("Liste", actions=[ai_tap(FAB)]),
+            resp("Conversation", actions=[BACK]),
+        ]
+    )
+    run = atlas_factory(nav).start_run("d", "G {message}", {"message": "ab"})
+    for o in (EMPTY, FILLED, LIST, EMPTY):
+        run.next_step(obs(o))
+        run.report(Outcome(ok=True))
+    assert "2 of 3 steps executed" in nav.requests[-1].hint
+
+
+def test_scrollable_ai_element_replaced_by_the_header(atlas_factory, store):
+    """The AI points at a history bubble: the non-scrollable header is used."""
+    bubble = idx_of(EMPTY, rid="message_text")
+    nav = FakeNavigator([conversation([ref(idx=bubble)])])
+    screen = learn(
+        atlas_factory(nav), contact="Julien", title="Julien", bubble="Julien"
+    )
+    (node,) = active(store, screen)["instance_nodes"]
+    assert node["selector"]["resource_id"].endswith("conversation_title")
+
+
+def test_scrollable_ai_element_without_alternative_is_dropped(atlas_factory, store):
+    bubble = idx_of(EMPTY, rid="message_text")
+    nav = FakeNavigator([conversation([ref(idx=bubble)])])
+    # header and back button both show it: ambiguous, no single alternative
+    screen = learn(
+        atlas_factory(nav),
+        contact="Julien",
+        title="Julien",
+        up="Julien",
+        bubble="Julien",
+    )
+    (node,) = active(store, screen)["instance_nodes"]
+    assert node == {"template": "{contact}", "selector": None}
+
+
+def test_unresolvable_stored_node_replaced_by_the_ai_node(atlas_factory, store):
+    """App update renamed the header id: the AI's element (showing the value)
+    replaces the stored node, so the screen is relearned."""
+    from adb_atlas.contract import Selector
+    from adb_atlas.instance import InstanceNode
+
+    screen = learn(
+        atlas_factory(FakeNavigator([conversation()])),
+        contact="0612345678",
+        title="06 12 34 56 78",
+    )
+    old = active(store, screen)
+    gone = InstanceNode(
+        template="{contact}", selector=Selector(resource_id="x:id/gone")
+    )
+    store.update_policy_recipe(
+        old["id"],
+        [RecipeStep.model_validate(s) for s in old["recipe"]],
+        instance_nodes=[gone],
+    )
+    nav = FakeNavigator([conversation()])
+    run = atlas_factory(nav).start_run(
+        "d", GOAL, {"contact": "0612345678", "message": "ab"}
+    )
+    a = run.next_step(conv(EMPTY, "06 12 34 56 78"))
+    assert a.screen_id == screen and a.source == "ai"
+    assert HINT in nav.requests[0].hint  # the stored node shows nothing
+    (node,) = active(store, screen)["instance_nodes"]
+    assert node["selector"]["resource_id"].endswith("conversation_title")
+
+
+def test_field_role_and_choice_options_redacted(atlas_factory, store):
+    import json
+
+    from adb_atlas import Secret
+    from adb_atlas.contract import MissingVariable
+
+    secret = "hunter22"
+    nav = FakeNavigator(
+        [
+            resp(
+                "Conversation",
+                actions=[
+                    ai_type(EDIT, "{message}", field_role=f"code {secret}"),
+                    AiAction(
+                        type="need_variable",
+                        missing=MissingVariable(
+                            name="pick",
+                            description="choix",
+                            kind="choice",
+                            options=[f"A {secret}", "B"],
+                        ),
+                    ),
+                ],
+            )
+        ]
+    )
+    run = atlas_factory(nav).start_run(
+        "d", "G {message}", {"message": "ab", "code": Secret(secret)}
+    )
+    a = run.next_step(obs(EMPTY))
+    run.report(Outcome(ok=True))
+    b = run.next_step(obs(FILLED))
+    assert b.type == "need_variable"
+    dumped = json.dumps(
+        [store.run_steps(run.id), policies(store, a.screen_id)], default=str
+    )
+    assert secret not in dumped and "***" in dumped
+
+
+def test_unverifiable_instance_continues_only_while_it_stays_the_same(
+    atlas_factory, store
+):
+    """Header shows a name, the variable is a number: never verified, so the
+    AI's recipe is served only; it continues while the same header shows (no
+    AI call per step), and stops when another conversation shows."""
+    nav = FakeNavigator([conversation()])
+    run = atlas_factory(nav).start_run(
+        "d", GOAL, {"contact": "0612345678", "message": "ab"}
+    )
+    assert run.next_step(conv(EMPTY, "Maman")).source == "ai"
+    run.report(Outcome(ok=True))
+    b = run.next_step(conv(FILLED, "Maman"))
+    assert (b.type, b.source, len(nav.requests)) == ("tap", "ai", 1)
+    nav = FakeNavigator(
+        [
+            conversation(),
+            resp("Popup", actions=[ai_tap(LATER)], is_obstacle=True),
+            resp("Conversation", actions=[BACK]),
+        ]
+    )
+    run = atlas_factory(nav).start_run(
+        "d", GOAL, {"contact": "0612345678", "message": "ab"}
+    )
+    for o in (conv(EMPTY, "Maman"), obs(POP)):
+        run.next_step(o)
+        run.report(Outcome(ok=True))
+    c = run.next_step(conv(FILLED, "Papa"))
+    assert (c.type, c.source) == ("back", "ai") and HINT in nav.requests[-1].hint
+    assert sends(store, run) == []

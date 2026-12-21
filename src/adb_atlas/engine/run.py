@@ -121,7 +121,8 @@ class Run(Serving, Discovery, Queries, Replays, Instances):
         # (policy, screen) that failed in this run: never replayed there again
         self._failed_pairs: set[tuple[int, int]] = set()
         # (goal policy, screen) fully served in this run: never blindly re-served
-        self._served_pairs: set[tuple[int, int]] = set()
+        # (goal policy, screen) served in this run → (steps executed, total)
+        self._served_pairs: dict[tuple[int, int], tuple[int, int]] = {}
         self._touched: set[int] = set()  # policies created/updated in this run
         self._fail_hint: str | None = None  # report(ok=False) error, for the AI
         self._history: list[str] = []
@@ -364,9 +365,10 @@ class Run(Serving, Discovery, Queries, Replays, Instances):
             self._recipe = recipe = suspended
         if recipe is not None:
             if ctx.screen_id == recipe.screen_id:
-                if recipe.check_instance and not self._instance_ok(
-                    recipe.instance, ctx
-                ):  # same screen, another instance (e.g. another conversation)
+                if not self._instance_kept(recipe, ctx):
+                    # same screen, another instance (e.g. another conversation):
+                    # every goal step after the first, learned or replayed, and
+                    # on resume after an obstacle
                     self._recipe = None
                     mismatch = mismatch_hint(recipe.instance)
                     return self._ask(ctx, serve.join_hints(hint, mismatch))
@@ -385,7 +387,10 @@ class Run(Serving, Discovery, Queries, Replays, Instances):
             )
             if not failed and self._served_here(policy, ctx):  # a cycle: never redo
                 # R1: served only, the first-visit recipe is never overwritten
-                hint = serve.join_hints(hint, ALREADY_SERVED_HINT)
+                assert policy is not None
+                done, total = self._served_pairs[(policy.id, ctx.screen.id)]
+                served = f"{ALREADY_SERVED_HINT}: {done} of {total} steps executed"
+                hint = serve.join_hints(hint, served)
                 return self._ask(ctx, hint, serve_only=True)
             mismatch = self._instance_mismatch(policy, ctx)
             if mismatch is not None:  # another instance shown: never replay
