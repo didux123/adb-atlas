@@ -1,0 +1,108 @@
+"""Build selectors from nodes and resolve them on later (possibly foreign) screens."""
+
+import re
+from collections.abc import Mapping
+
+from adb_atlas.contract import Selector, VariableValue
+from adb_atlas.screen.parse import UiNode, iter_nodes
+from adb_atlas.templates import render, templatize
+
+_TEMPLATE = re.compile(r"\{\w+\}")
+
+
+def _short_class(class_name: str) -> str:
+    return class_name.rsplit(".", 1)[-1]
+
+
+def structural_path(node: UiNode) -> str:
+    """`#<anchor_id>/Class[rank]/...` from the nearest ancestor with a resource id.
+
+    Without such an ancestor the path starts at the root and has no `#` prefix.
+    """
+    segments: list[str] = []
+    anchor = ""
+    cur: UiNode | None = node
+    while cur is not None and cur.parent is not None:  # stop before synthetic root
+        segments.append(f"{_short_class(cur.class_name)}[{cur.sibling_rank}]")
+        cur = cur.parent
+        if cur.resource_id:
+            anchor = cur.resource_id
+            break
+    path = "/".join(reversed(segments))
+    return f"#{anchor}/{path}" if anchor else path
+
+
+def build_selector(
+    node: UiNode, variables: Mapping[str, VariableValue], locale: str | None
+) -> Selector:
+    return Selector(
+        resource_id=node.resource_id or None,
+        structural_path=structural_path(node),
+        text=templatize(node.text, variables) if node.text else None,
+        content_desc=templatize(node.content_desc, variables) if node.content_desc else None,
+        class_name=node.class_name or None,
+        locale=locale,
+    )
+
+
+def _norm(value: str) -> str:
+    return value.strip().casefold()
+
+
+def _rendered(sel: Selector, variables: Mapping[str, VariableValue]) -> tuple[str | None, str | None]:
+    """Rendered (text, desc); raises KeyError when a variable is missing."""
+    text = render(sel.text, variables) if sel.text else None
+    desc = render(sel.content_desc, variables) if sel.content_desc else None
+    return text, desc
+
+
+def _text_matches(node: UiNode, text: str | None, desc: str | None) -> bool:
+    if text is not None and _norm(node.text) != _norm(text):
+        return False
+    return desc is None or _norm(node.content_desc) == _norm(desc)
+
+
+def resolve_selector(
+    sel: Selector,
+    root: UiNode,
+    variables: Mapping[str, VariableValue],
+    locale: str | None,
+) -> UiNode | None:
+    """Find the node a selector designates, or None. Never raises."""
+    nodes = list(iter_nodes(root))
+    try:
+        text, desc = _rendered(sel, variables)
+        renderable = True
+    except KeyError:
+        text = desc = None
+        renderable = False
+    has_text = bool(sel.text or sel.content_desc)
+
+    # 1. resource id (language independent)
+    if sel.resource_id:
+        cands = [n for n in nodes if n.resource_id == sel.resource_id]
+        if len(cands) == 1:
+            return cands[0]
+        if cands:
+            if has_text and renderable:
+                filtered = [n for n in cands if _text_matches(n, text, desc)]
+                cands = filtered or cands
+            if len(cands) > 1 and sel.structural_path:
+                same = [n for n in cands if structural_path(n) == sel.structural_path]
+                cands = same or cands
+            return cands[0]
+
+    # 2. structural path
+    if sel.structural_path:
+        for n in nodes:
+            if structural_path(n) == sel.structural_path:
+                return n
+
+    # 3. text / description, only when language-safe
+    if has_text and renderable:
+        templated = any(_TEMPLATE.search(v) for v in (sel.text, sel.content_desc) if v)
+        if templated or sel.locale is None or sel.locale == locale:
+            for n in nodes:
+                if _text_matches(n, text, desc):
+                    return n
+    return None
