@@ -4,7 +4,7 @@ import re
 import unicodedata
 from typing import Any, Literal
 
-from pydantic import BaseModel, field_validator, model_validator
+from pydantic import BaseModel, ValidationError, field_validator, model_validator
 
 
 class File(BaseModel):
@@ -169,6 +169,49 @@ class ResolvableSpec(BaseModel):
     @property
     def secret(self) -> bool:
         return self.kind in SECRET_KINDS
+
+
+# what Atlas may create itself when the caller allows it (start_run generate)
+GenerateKind = Literal["text", "password", "code"]
+MAX_HINT_LEN = 200
+
+
+class GenerateSpec(BaseModel):
+    """A variable Atlas creates itself when a field needs it and the caller did
+    not give it (start_run generate): "text" (a username...) is written by the AI
+    within the screen's constraints and `hint`; "password" and "code" are drawn
+    locally (`secrets`), never by the AI, and are Secret values."""
+
+    name: str
+    kind: GenerateKind = "text"
+    hint: str = ""
+
+    @field_validator("name")
+    @classmethod
+    def _identifier(cls, value: str) -> str:
+        if not _NAME.match(value):
+            raise ValueError("name must be letters, digits or _ (a {template} name)")
+        return value
+
+    @field_validator("hint")
+    @classmethod
+    def _clean_hint(cls, value: str) -> str:
+        return printable(value).strip()[:MAX_HINT_LEN]
+
+    @property
+    def secret(self) -> bool:
+        return self.kind != "text"
+
+    @classmethod
+    def parse(cls, raw: str) -> "GenerateSpec":
+        """`name[:kind[:hint]]` (the hint may itself contain ':'); ValueError."""
+        name, _, rest = raw.strip().partition(":")
+        kind, _, hint = rest.partition(":")
+        try:
+            return cls(name=name.strip(), kind=kind.strip() or "text", hint=hint)
+        except ValidationError as exc:
+            reason = exc.errors()[0]["msg"]
+            raise ValueError(f"{raw.strip()!r}: {reason}") from None
 
 
 class Action(BaseModel):

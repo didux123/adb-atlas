@@ -2,6 +2,7 @@
 
 import re
 import time
+from collections.abc import Sequence
 
 import litellm
 from pydantic import ValidationError
@@ -13,8 +14,9 @@ from adb_atlas.ai.schema import (
     NavigatorError,
     NavigatorRequest,
     NavigatorResponse,
+    generated_error,
 )
-from adb_atlas.contract import VariableValue
+from adb_atlas.contract import GenerateSpec, VariableValue
 from adb_atlas.instance import instance_error, invalid_templates
 from adb_atlas.templates import literal_leaks
 
@@ -61,7 +63,7 @@ class LiteLLMNavigator:
         error = ""
         for _ in range(self.max_retries + 1):
             content = self._complete(messages, trace)
-            checked = self._check(content, text_vars, names)
+            checked = self._check(content, text_vars, names, req.generatable)
             if isinstance(checked, NavigatorResponse):
                 trace.response = checked
                 return checked
@@ -115,7 +117,10 @@ class LiteLLMNavigator:
 
     @staticmethod
     def _check(
-        content: str, text_vars: dict[str, VariableValue], names: set[str]
+        content: str,
+        text_vars: dict[str, VariableValue],
+        names: set[str],
+        generatable: Sequence[GenerateSpec] = (),
     ) -> NavigatorResponse | str:
         try:
             out = NavigatorResponse.model_validate_json(_strip_fences(content))
@@ -136,4 +141,7 @@ class LiteLLMNavigator:
         bad = invalid_templates(out.instance_templates(), names)
         if bad:
             return instance_error(bad)
+        problem = generated_error(out, generatable)
+        if problem is not None:
+            return problem
         return out

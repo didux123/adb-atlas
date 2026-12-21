@@ -306,7 +306,7 @@ class StubAtlas:
         self.run = run
         self.store = None
 
-    def start_run(self, device_id, goal, variables, entity_vars=(), resolvables=()):
+    def start_run(self, device_id, goal, variables, entity_vars=(), **kw):
         return self.run
 
 
@@ -440,3 +440,96 @@ def test_console_command_non_loopback_warning(monkeypatch, tmp_path):
     )
     assert r.exit_code == 0
     assert "only the Host header 10.0.0.5:8766 is accepted" in r.output
+
+
+# ---- task 21: max steps, generated variables ---------------------------------------------
+
+
+def generate_script():
+    edit = idx("conversation_empty.xml", "compose_message_text")
+    send = idx("conversation_empty.xml", "send_message_button_icon")
+    first = resp(
+        [
+            AiAction(type="type_text", element_index=edit, text_template="{pw}"),
+            AiAction(type="tap", element_index=send),
+        ]
+    ).model_copy(update={"generated": {"pseudo": "bob_4821"}})
+    return [first, resp(goal_reached=True), resp(goal_reached=True)]
+
+
+def test_max_steps_is_passed_to_the_run(setup):
+    t = setup(password_script())
+    r = t.post("/api/start", {**START, "max_steps": 7})
+    assert r.status_code == 200, r.text
+    assert t.console._run._config.max_steps == 7
+    assert t.console.atlas.config.max_steps == 30  # the shared config is untouched
+    t.console.stop()
+
+
+@pytest.mark.parametrize("bad", [0, 501, "x"])
+def test_max_steps_out_of_range_is_422(setup, bad):
+    t = setup(password_script())
+    assert t.post("/api/start", {**START, "max_steps": bad}).status_code == 422
+
+
+def test_generated_variables_listed_and_secret_only_revealed_on_post(setup, store):
+    t = setup(generate_script())
+    body = {**START, "generate": "pw:password, pseudo:text:8 à 20 caractères"}
+    r = t.post("/api/start", body)
+    assert r.status_code == 200, r.text
+    t.console.wait_idle(5)
+    s = t.state()
+    assert s["status"] == "done", s
+    pw = t.console._run.generated["pw"].reveal()
+    gen = {g["name"]: g for g in s["generated"]}
+    assert gen["pseudo"] == {"name": "pseudo", "secret": False, "value": "bob_4821"}
+    assert gen["pw"] == {"name": "pw", "secret": True, "value": None}
+    assert ("send_keys", pw) in t.phone.calls
+    everything = "\n".join(t.bodies) + db_dump(store)
+    assert pw not in everything
+    r = t.post("/api/reveal", {"name": "pw"})
+    assert r.status_code == 200 and r.json() == {"name": "pw", "value": pw}
+    assert r.headers["cache-control"] == "no-store"
+    assert t.post("/api/reveal", {"name": "pseudo"}).json()["value"] == "bob_4821"
+    assert t.post("/api/reveal", {"name": "nope"}).status_code == 404
+
+
+def test_reveal_requires_csrf_and_origin(setup):
+    t = setup(generate_script())
+    t.post("/api/start", {**START, "generate": "pw:password,pseudo"})
+    t.console.wait_idle(5)
+    pw = t.console._run.generated["pw"].reveal()
+    no_token = t.client.post(
+        "/api/reveal", json={"name": "pw"}, headers={"Origin": BASE}
+    )
+    bad_origin = t.post("/api/reveal", {"name": "pw"}, Origin="http://evil.test")
+    no_origin = t.client.post(
+        "/api/reveal",
+        json={"name": "pw"},
+        headers={"X-CSRF-Token": "wrong", "Origin": BASE},
+    )
+    for r in (no_token, bad_origin, no_origin):
+        assert r.status_code == 403 and pw not in r.text
+    assert t.client.get("/api/reveal").status_code in (403, 405)
+
+
+def test_reveal_without_run_is_404(setup):
+    t = setup(password_script())
+    assert t.post("/api/reveal", {"name": "pw"}).status_code == 404
+
+
+def test_bad_generate_field_is_400(setup):
+    t = setup(password_script())
+    r = t.post("/api/start", {**START, "generate": "pw:email"})
+    assert r.status_code == 400
+    r = t.post("/api/start", {**START, "generate": "user"})  # a given variable
+    assert r.status_code == 400
+
+
+def test_page_has_generate_and_max_steps_fields(setup):
+    t = setup(password_script())
+    page = t.client.get("/").text
+    assert 'id="generate"' in page and 'id="max-steps"' in page
+    assert 'id="generated"' in page
+    js = t.client.get("/static/console.js").text
+    assert "/api/reveal" in js and "afficher" in js

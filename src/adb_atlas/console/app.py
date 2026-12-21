@@ -2,7 +2,8 @@
 
 Separate from the read-only viewer (`atlas web`). Every POST needs the per-process
 CSRF token and a same-origin Origin/Referer; every request needs the bound Host.
-No secret value is ever sent back: the page only sees masked variables."""
+No secret value is ever sent back, but a variable Atlas generated (a password)
+on an explicit POST /api/reveal (same CSRF/Origin checks, no-store)."""
 
 from __future__ import annotations
 
@@ -20,7 +21,7 @@ from fastapi.templating import Jinja2Templates
 from pydantic import BaseModel, Field
 
 from adb_atlas.console.runner import BusyError, Console, NoNeedError
-from adb_atlas.contract import Secret, VariableValue
+from adb_atlas.contract import GenerateSpec, Secret, VariableValue
 from adb_atlas.web.app import _action
 
 HERE = Path(__file__).parent
@@ -43,6 +44,18 @@ class StartBody(BaseModel):
     app: str | None = Field(default=None, max_length=200)
     entity_vars: list[str] = Field(default_factory=list, max_length=50)
     variables: list[VariableRow] = Field(default_factory=list, max_length=100)
+    max_steps: int | None = Field(default=None, ge=1, le=500)
+    # variables Atlas may create: "name[:kind[:hint]]", comma-separated
+    generate: str = Field(default="", max_length=2_000)
+
+
+class RevealBody(BaseModel):
+    name: str = Field(min_length=1, max_length=100)
+
+
+def parse_generate(raw: str) -> list[GenerateSpec]:
+    """Comma-separated `name[:kind[:hint]]` (ValueError if one is invalid)."""
+    return [GenerateSpec.parse(item) for item in raw.split(",") if item.strip()]
 
 
 class ProvideBody(BaseModel):
@@ -201,6 +214,8 @@ def create_app(
                 variables,
                 app_package=(body.app or "").strip() or None,
                 entity_vars=entity,
+                generate=parse_generate(body.generate),
+                max_steps=body.max_steps,
             )
         except BusyError:
             raise HTTPException(409, "a run is already in progress") from None
@@ -217,6 +232,15 @@ def create_app(
         except ValueError as exc:
             raise HTTPException(400, str(exc)) from None
         return {"ok": True}
+
+    @app.post("/api/reveal")
+    def reveal(body: RevealBody):
+        """A generated variable in clear (current or last run), on demand only."""
+        try:
+            value = console.reveal(body.name)
+        except KeyError:
+            raise HTTPException(404, "no such generated variable") from None
+        return {"name": body.name, "value": value}
 
     @app.post("/api/stop")
     @app.post("/api/abort")

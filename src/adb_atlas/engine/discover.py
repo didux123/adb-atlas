@@ -13,9 +13,11 @@ from adb_atlas.ai.schema import (
     NavigatorError,
     NavigatorRequest,
     NavigatorResponse,
+    generated_error,
 )
 from adb_atlas.contract import (
     Action,
+    GenerateSpec,
     MissingVariable,
     ResolvableSpec,
     VariableValue,
@@ -102,6 +104,7 @@ class Discovery:
     _suspended: Recipe | None
     _entity_vars: tuple[str, ...]
     _resolvables: dict[str, ResolvableSpec]
+    _generate_specs: dict[str, GenerateSpec]
     _needs: dict[str, tuple[MissingVariable, str | None]]
     _touched: set[int]
     _steps: int
@@ -111,6 +114,7 @@ class Discovery:
     if TYPE_CHECKING:  # provided by the Queries / Instances mixins and Run
 
         def _redact(self, text: str) -> str: ...
+        def _accept_generated(self, resp: NavigatorResponse) -> None: ...
         def _pin_instance(self, recipe: Recipe, ctx: ObsContext) -> None: ...
         def _instance_ok(self, nodes: Iterable[NodeLike], ctx: ObsContext) -> bool: ...
         def _goal_instance(
@@ -194,6 +198,7 @@ class Discovery:
             if not isinstance(verdict, Action) and resp.is_obstacle:
                 note = None if is_dismissal(resp, verdict[1], ctx) else NOT_DISMISSAL
             self._log_ai_call(req, resp, "ok", note, step_idx, started)
+            self._accept_generated(resp)  # task 21: text values the AI created
             return verdict
         return self._terminal("failed", "atlas", failure, ctx)
 
@@ -204,6 +209,11 @@ class Discovery:
         bad = invalid_templates(resp.instance_templates(), set(self._variables))
         if bad:  # screen_instance must name the run's variables only
             error = instance_error(bad)
+            return _Retry(
+                serve.join_hints(base, error), f"invalid AI response: {error}"
+            )
+        error = generated_error(resp, list(self._generate_specs.values()))
+        if error is not None:  # task 21: invalid generated values
             return _Retry(
                 serve.join_hints(base, error), f"invalid AI response: {error}"
             )
@@ -235,6 +245,9 @@ class Discovery:
         converted = serve.convert_response(resp, ctx, self._variables)
         if isinstance(converted, str):
             return _Retry(converted, f"invalid AI response: {converted}")
+        if len(converted[0]) < len(resp.actions) and resp.goal_reached:
+            # swipes capped (task 21): the dropped steps were meant to reach it
+            resp = resp.model_copy(update={"goal_reached": False})
         self._attach_needs(converted[0], ctx)
         return resp, *converted
 
@@ -392,10 +405,10 @@ class Discovery:
         self._last_recipe = (policy_id, screen_id)
 
     def _stored_steps(self, steps: list[RecipeStep]) -> list[RecipeStep]:
-        """A recipe as stored: swipes collapsed, AI-written labels redacted."""
-        return [
-            serve.redact_step(s, self._variables) for s in serve.collapse_swipes(steps)
-        ]
+        """A recipe as stored: swipes collapsed then capped (at most 3 in a row,
+        task 21), AI-written labels redacted."""
+        kept = serve.cap_swipes(serve.collapse_swipes(steps))
+        return [serve.redact_step(s, self._variables) for s in kept]
 
     def _repair(self, ctx: ObsContext) -> Action:
         """No selector of the current step resolves: re-identify with the AI."""
@@ -515,4 +528,5 @@ class Discovery:
                 for name, spec in self._resolvables.items()
                 if name not in self._variables
             ],
+            generatable=list(self._generate_specs.values()),
         )

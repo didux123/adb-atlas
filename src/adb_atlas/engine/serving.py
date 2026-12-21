@@ -50,6 +50,10 @@ class Serving:
 
         def _repair(self, ctx: ObsContext) -> Action: ...
         def _mark_served(self, recipe: Recipe) -> None: ...
+        def _ensure_generated(self, ctx: ObsContext, names: set[str]) -> None: ...
+        def _generatable_need(
+            self, ctx: ObsContext, missing: MissingVariable | None
+        ) -> Action | None: ...
 
     # ---- serving ---------------------------------------------------------------------
 
@@ -59,6 +63,13 @@ class Serving:
         assert recipe is not None and ctx.screen is not None
         pos = recipe.pos
         step = recipe.steps[pos]
+        # task 21: a variable Atlas may create is created, never asked for
+        if step.type == "need_variable":
+            again = self._generatable_need(ctx, step.missing)
+            if again is not None:  # created/replaced: the AI decided again
+                return again
+        else:
+            self._ensure_generated(ctx, serve.recipe_variables([step]))
         source: Source = "ai" if fresh is not None else recipe.source
         target: Target | None = None
         if fresh is not None and pos in fresh:

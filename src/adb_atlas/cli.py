@@ -16,6 +16,7 @@ from adb_atlas.atlas import Atlas, AtlasConfig
 from adb_atlas.contract import (
     Action,
     File,
+    GenerateSpec,
     MissingVariable,
     Observation,  # noqa: F401  # re-exported (tests build observations here)
     ResolvableSpec,
@@ -100,6 +101,34 @@ def parse_resolvables(raw: list[str]) -> list[ResolvableSpec]:
     return out
 
 
+def parse_generate(raw: list[str]) -> list[GenerateSpec]:
+    """`name[:kind[:hint]]` (kind text, password or code; the hint may contain ':')."""
+    out: list[GenerateSpec] = []
+    for item in raw:
+        try:
+            out.append(GenerateSpec.parse(item))
+        except ValueError as exc:
+            raise typer.BadParameter(str(exc), param_hint="--generate") from None
+    return out
+
+
+def print_generated(run_: Any, reveal: bool) -> None:
+    """The variables Atlas created: text values, secrets only with `reveal`."""
+    generated = getattr(run_, "generated", None) or {}
+    hidden = False
+    for name, value in generated.items():
+        if isinstance(value, Secret):
+            shown = value.reveal() if reveal else "***"
+            hidden = hidden or not reveal
+        elif isinstance(value, File):
+            shown = value.path
+        else:
+            shown = value
+        typer.echo(f"generated: {name} = {printable(shown)}")
+    if hidden:
+        typer.echo("(secret values hidden: add --reveal-generated to print them)")
+
+
 @app.command()
 def run(
     device: Annotated[str, typer.Option(help="ADB serial")],
@@ -151,10 +180,26 @@ def run(
             "instead of stopping with exit code 2",
         ),
     ] = False,
+    generate: Annotated[
+        list[str] | None,
+        typer.Option(
+            "--generate",
+            help="name[:kind[:hint]] of a variable Atlas may create itself "
+            "(kind: text by the AI, password or code drawn locally); repeatable",
+        ),
+    ] = None,
+    reveal_generated: Annotated[
+        bool,
+        typer.Option(
+            "--reveal-generated",
+            help="Print the generated passwords/codes at the end (else ***)",
+        ),
+    ] = False,
 ) -> None:
     """Drive the phone until Atlas says the goal is reached."""
     variables = parse_vars(var or [], secret or [])
     resolvables = parse_resolvables(resolvable or [])
+    specs = parse_generate(generate or [])
     atlas = make_atlas(max_steps)
     driver = make_driver(device)
     try:
@@ -164,6 +209,7 @@ def run(
             variables,
             entity_vars=entity or [],
             resolvables=resolvables,
+            generate=specs,
         )
     except ValueError as exc:
         raise typer.BadParameter(str(exc)) from None
@@ -175,6 +221,7 @@ def run(
     code = _drive(
         run_, driver, variables, verbose, launch, ask=ask, resolvables=resolvables
     )
+    print_generated(run_, reveal_generated)  # even if failed: maybe typed already
     if code:
         raise typer.Exit(code)
 

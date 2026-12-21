@@ -5,13 +5,18 @@ from __future__ import annotations
 import math
 import os
 from collections.abc import Mapping, Sequence
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import timedelta
 from typing import Any
 
 from adb_atlas.ai.navigator import LiteLLMNavigator
 from adb_atlas.ai.schema import Navigator
-from adb_atlas.contract import DeviceInfo, ResolvableSpec, VariableValue
+from adb_atlas.contract import (
+    DeviceInfo,
+    GenerateSpec,
+    ResolvableSpec,
+    VariableValue,
+)
 from adb_atlas.engine.navigate import NavigationRun, home_goal, navigation_goal
 from adb_atlas.engine.run import Run
 from adb_atlas.engine.serve import mask_variables
@@ -82,6 +87,8 @@ class Atlas:
         entity_vars: Sequence[str] = (),
         resolvables: Sequence[ResolvableSpec] = (),
         timeout: timedelta | None = None,
+        generate: Sequence[GenerateSpec | str] = (),
+        max_steps: int | None = None,
     ) -> Run:
         """Start a run. `entity_vars`: names of the variables that identify an
         entity (a contact, a user, a profile...): the AI is told that screens
@@ -92,7 +99,14 @@ class Atlas:
         or SMS code, a password...): the AI reuses their names in need_variable,
         so the caller can route each to its own resolver, then `run.provide()`.
         `timeout`: this run's inactivity timeout (default `config.run_timeout`),
-        e.g. longer when waiting for an email; at most 7 days."""
+        e.g. longer when waiting for an email; at most 7 days.
+
+        `generate`: variables Atlas may create itself when a field needs them (a
+        bare str is a "text" one): text values are written by the AI (screen
+        constraints, `GenerateSpec.hint`), passwords and codes drawn locally and
+        kept as Secret; read them with `run.generated`. None may be a given
+        variable or a resolvable. `max_steps`: this run's step limit (default
+        `config.max_steps`)."""
         if not goal.strip():
             raise ValueError("goal must not be empty")
         if isinstance(entity_vars, str):
@@ -103,6 +117,22 @@ class Atlas:
         names = [spec.name for spec in resolvables]
         if len(names) != len(set(names)):
             raise ValueError("duplicate resolvable names")
+        specs = [GenerateSpec(name=g) if isinstance(g, str) else g for g in generate]
+        gen_names = [g.name for g in specs]
+        if len(gen_names) != len(set(gen_names)):
+            raise ValueError("duplicate generate names")
+        taken = [n for n in gen_names if n in variables or n in names]
+        if taken:
+            raise ValueError(
+                f"generate names already given or resolvable: {', '.join(taken)}"
+            )
+        if max_steps is not None and max_steps < 1:
+            raise ValueError("max_steps must be at least 1")
+        config = (
+            self.config
+            if max_steps is None
+            else replace(self.config, max_steps=max_steps)
+        )
         if timeout is not None and not timedelta(0) < timeout <= MAX_RUN_TIMEOUT:
             raise ValueError("timeout must be positive and at most 7 days")
         timeout_s = None if timeout is None else math.ceil(timeout.total_seconds())
@@ -116,11 +146,12 @@ class Atlas:
             device_id=device_id,
             goal=goal,
             variables=variables,
-            config=self.config,
+            config=config,
             store=self.store,
             navigator=navigator,
             entity_vars=entity_vars,
             resolvables=resolvables,
+            generate=specs,
         )
 
     # ---- device profile (spec §5.10) ------------------------------------------------

@@ -209,6 +209,32 @@ while True:
 
 `timeout` remplace `run_timeout` pour cette exécution seulement (colonne `runs.timeout_s`, 7 jours au plus, sinon `ValueError`) : l'expiration de chaque exécution suit le sien. Le secret déclaré par l'appelant l'emporte : si `pwd` est déclaré `password` et que l'IA demande `pwd` en `text`, la demande devient `password`, secrète (et l'étape apprise le garde). Descriptions et choix écrits par l'IA sont débarrassés des caractères de contrôle (200 caractères au plus pour la description). Un obstacle global (popup) n'émet jamais `need_variable` : s'il lui manque une variable, l'IA est consultée.
 
+### Variables créées par Atlas (pseudo, mot de passe, code)
+
+Pour une inscription, vous pouvez laisser Atlas **créer** certaines variables au lieu de les fournir : `start_run(..., generate=[...])`. Une simple `str` vaut `GenerateSpec(name=..., kind="text")`.
+
+- `text` (pseudo, nom affiché…) : c'est l'IA qui écrit la valeur, en respectant les contraintes visibles à l'écran et l'indice `hint` ; elle la renvoie dans le champ `generated` de sa réponse (100 caractères imprimables au plus, sinon réponse invalide, redemandée) et la recette, elle, tape toujours `{pseudo}`, jamais la valeur. Si une recette a besoin de la valeur et que l'IA ne l'a pas donnée, Atlas fait **un** appel de plus avec l'indice `generate pseudo` ; toujours rien : `need_variable` habituel. Une fois créée, c'est une variable texte normale (stockée en clair, montrée à l'IA comme les autres).
+- `password` : tiré **localement** (`secrets`), 16 caractères avec au moins une majuscule, une minuscule, un chiffre et un symbole parmi `!@#%*-_` ; `code` : 6 chiffres. Ce sont des `Secret` : jamais envoyés à l'IA, masqués dans la base, le journal et les sorties.
+- Le nom ne doit être ni une variable fournie ni une entrée `resolvables` (`ValueError`).
+- **Regénération** : si l'IA redemande le nom (`need_variable`, par exemple « pseudo déjà pris ») ou renvoie une nouvelle valeur dans `generated`, la valeur est remplacée (texte : par l'IA ; mot de passe/code : nouveau tirage), 5 fois au plus par nom et par exécution ; ensuite, c'est le `need_variable` habituel (votre outil fournit la valeur, ou l'exécution s'arrête). Une valeur fournie par `provide()` n'est jamais remplacée.
+- **Rejeu** : une étape apprise « taper `{pseudo}` » sans `pseudo` mais générable crée la valeur (texte : un appel IA sur cet écran avec l'indice `generate pseudo`, la recette continue ensuite sans IA ; mot de passe/code : tirage local, sans IA) au lieu de `need_variable`.
+- `run.generated` renvoie une copie `{nom: valeur}` des variables créées (`Secret` pour mot de passe et code) : à conserver par votre outil (le mot de passe du compte créé !).
+
+```python
+from adb_atlas import GenerateSpec, Secret
+
+run = atlas.start_run(
+    "emulator-5554", "Créer un compte TikTok", {"email": "moi@exemple.fr"},
+    generate=["pseudo", GenerateSpec(name="mdp", kind="password"),
+              GenerateSpec(name="nom", hint="prénom et nom crédibles")],
+)
+# ... boucle habituelle ...
+for nom, valeur in run.generated.items():
+    garder(nom, valeur.reveal() if isinstance(valeur, Secret) else valeur)
+```
+
+**Roues et carrousels.** Une recette de l'IA est coupée juste après **3 swipes consécutifs** (le reste est abandonné, avant d'être servi comme avant d'être stocké) : un swipe peut faire défiler plusieurs éléments (une roue d'années), une longue suite à l'aveugle dépasserait la cible. L'IA revoit l'écran après ces 3 swipes et continue. `start_run(..., max_steps=N)` change la limite d'étapes pour une exécution.
+
 ### Apprentissage et rejeu
 
 - Les recettes sont rangées **par écran** et **par modèle de but** : clé = (modèle de but, écran). D'où l'importance d'un `goal` stable (« Envoyer {message} à {contact} », pas « Envoyer Salut à Paul »).
@@ -354,6 +380,10 @@ uv run atlas run --device SERIAL --goal "Envoyer {message} à {contact}" \
 # (saisie masquée pour un secret, choix numérotés pour `choice`)
 uv run atlas run --device SERIAL --goal "Se connecter" --var login=moi \
     --resolvable "otp_email:otp_email:code reçu par e-mail" --ask
+# --generate nom[:type[:indice]] (répétable ; type text, password ou code) : variables
+# créées par Atlas, affichées à la fin (secrets en *** sauf avec --reveal-generated)
+uv run atlas run --device SERIAL --goal "Créer un compte" --app com.zhiliaoapp.musically \
+    --generate "pseudo:text:8 à 20 caractères" --generate mdp:password
 
 # Revenir à l'accueil (relance à froid de l'app) ou rejoindre un écran connu, sans IA
 uv run atlas navigate --device SERIAL --home --app com.google.android.apps.messaging
@@ -374,7 +404,7 @@ uv run atlas web            # page web en direct
 uv run atlas console --device SERIAL   # console temporaire (voir plus bas)
 ```
 
-Options utiles de `run` : `--max-steps N`, `--verbose` (affiche les messages d'erreur et une ligne par appel IA : résultat, durée, indice ; secrets masqués), `--app PACKAGE` (lance l'app avant, **à froid** : arrêt forcé puis lancement, pour que l'apprentissage parte de son vrai écran principal ; la ligne affichée est `launch_app PACKAGE (cold)`). `run` et `navigate` envoient la fiche du téléphone avec la première observation, et répondent aux `query` de l'IA. Avec `--ask`, une variable manquante est demandée dans le terminal (secret jamais affiché), puis l'exécution continue ; sans `--ask` (ou sans réponse), elle s'arrête avec le code 2. Codes de sortie : 0 réussi, 1 échec, 2 variable manquante, 130 Ctrl-C. Une erreur inattendue (exception du pilote, du téléphone…) termine l'exécution en `failed` (code 1) ; seuls la variable manquante et Ctrl-C la terminent en `aborted`.
+Options utiles de `run` : `--max-steps N`, `--generate nom[:type[:indice]]` et `--reveal-generated` (voir « Variables créées par Atlas » ; les variables créées sont affichées à la fin, même après un échec), `--verbose` (affiche les messages d'erreur et une ligne par appel IA : résultat, durée, indice ; secrets masqués), `--app PACKAGE` (lance l'app avant, **à froid** : arrêt forcé puis lancement, pour que l'apprentissage parte de son vrai écran principal ; la ligne affichée est `launch_app PACKAGE (cold)`). `run` et `navigate` envoient la fiche du téléphone avec la première observation, et répondent aux `query` de l'IA. Avec `--ask`, une variable manquante est demandée dans le terminal (secret jamais affiché), puis l'exécution continue ; sans `--ask` (ou sans réponse), elle s'arrête avec le code 2. Codes de sortie : 0 réussi, 1 échec, 2 variable manquante, 130 Ctrl-C. Une erreur inattendue (exception du pilote, du téléphone…) termine l'exécution en `failed` (code 1) ; seuls la variable manquante et Ctrl-C la terminent en `aborted`.
 
 ## Page web
 
@@ -396,9 +426,9 @@ uv run atlas console --device SERIAL                  # http://127.0.0.1:8766
 uv run atlas console --device SERIAL --port 8766 --web-url http://127.0.0.1:8765
 ```
 
-Petite page pour lancer un but sans ligne de commande : but (avec `{variables}`), app à lancer à froid (optionnel, comme `--app`), variables d'entité (optionnel), et des lignes de variables nom/valeur avec une case « secrète » (la valeur devient un `Secret`, masquée partout). **Démarrer** lance l'exécution en arrière-plan (une seule à la fois : un second démarrage renvoie 409) ; **Arrêter** la termine en `aborted`. Quand Atlas demande une variable (`need_variable`), l'exécution se met en pause et la page affiche un formulaire : nom, type, description, liste déroulante pour un `choice`, champ masqué pour un secret. **Fournir** reprend l'exécution ; **Abandonner** la termine en `aborted`. Le journal (étapes, appels IA, sortie sans détail d'erreur ; « stopped by user » après un arrêt) se met à jour chaque seconde, avec un lien vers la page de l'exécution dans `atlas web` (`--web-url`).
+Petite page pour lancer un but sans ligne de commande : but (avec `{variables}`), app à lancer à froid (optionnel, comme `--app`), variables d'entité (optionnel), variables à générer (optionnel, `nom[:type[:indice]]` séparées par des virgules, comme `--generate`), étapes max (optionnel, 1 à 500, comme `--max-steps`), et des lignes de variables nom/valeur avec une case « secrète » (la valeur devient un `Secret`, masquée partout). **Démarrer** lance l'exécution en arrière-plan (une seule à la fois : un second démarrage renvoie 409) ; **Arrêter** la termine en `aborted`. Quand Atlas demande une variable (`need_variable`), l'exécution se met en pause et la page affiche un formulaire : nom, type, description, liste déroulante pour un `choice`, champ masqué pour un secret. **Fournir** reprend l'exécution ; **Abandonner** la termine en `aborted`. Le journal (étapes, appels IA, sortie sans détail d'erreur ; « stopped by user » après un arrêt) se met à jour chaque seconde, avec un lien vers la page de l'exécution dans `atlas web` (`--web-url`). La section **Générées** liste les variables créées par Atlas : valeurs texte affichées ; un mot de passe ou un code reste `***` et ne s'affiche qu'avec le bouton **afficher** (POST `/api/reveal`, mêmes protections CSRF/origine, réponse non mise en cache), jamais dans `/api/state`.
 
-Il faut `ATLAS_DB_URL` (et `ATLAS_MODEL`) ; une base SQLite en mémoire (`:memory:`) est refusée. Atlas et le téléphone ne sont contactés qu'au premier démarrage ; arrêter le serveur (Ctrl-C) termine l'exécution en cours en `aborted`. La page est séparée de `atlas web`, qui reste en lecture seule. Sécurité : écoute sur 127.0.0.1 par défaut (autre adresse = avertissement) ; chaque requête doit viser l'hôte et le port d'écoute (en-tête Host), chaque POST doit porter le jeton CSRF de la page et une origine identique ; les valeurs secrètes ne sont jamais renvoyées à la page ni écrites dans les logs ou la base (seules les variables masquées sont affichées). Outil temporaire : pas d'authentification, à n'utiliser que sur sa propre machine.
+Il faut `ATLAS_DB_URL` (et `ATLAS_MODEL`) ; une base SQLite en mémoire (`:memory:`) est refusée. Atlas et le téléphone ne sont contactés qu'au premier démarrage ; arrêter le serveur (Ctrl-C) termine l'exécution en cours en `aborted`. La page est séparée de `atlas web`, qui reste en lecture seule. Sécurité : écoute sur 127.0.0.1 par défaut (autre adresse = avertissement) ; chaque requête doit viser l'hôte et le port d'écoute (en-tête Host), chaque POST doit porter le jeton CSRF de la page et une origine identique ; les valeurs secrètes ne sont jamais renvoyées à la page ni écrites dans les logs ou la base (seules les variables masquées sont affichées), sauf un mot de passe ou code généré, sur demande explicite (**afficher**). Outil temporaire : pas d'authentification, à n'utiliser que sur sa propre machine.
 
 ## Limites connues
 

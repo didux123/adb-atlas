@@ -8,7 +8,14 @@ from collections.abc import Callable, Mapping, Sequence
 from pathlib import Path
 from typing import Any
 
-from adb_atlas.contract import Action, File, MissingVariable, Secret, VariableValue
+from adb_atlas.contract import (
+    Action,
+    File,
+    GenerateSpec,
+    MissingVariable,
+    Secret,
+    VariableValue,
+)
 from adb_atlas.drive import drive
 
 MAX_LOG = 500
@@ -71,15 +78,24 @@ class Console:
         *,
         app_package: str | None = None,
         entity_vars: Sequence[str] = (),
+        generate: Sequence[GenerateSpec] = (),
+        max_steps: int | None = None,
     ) -> str:
-        """Start a run (BusyError if one is running; ValueError if invalid)."""
+        """Start a run (BusyError if one is running; ValueError if invalid).
+        `max_steps`: this run's step limit; `generate`: variables Atlas may
+        create (task 21)."""
         with self._lock:
             if self.busy:
                 raise BusyError("a run is already in progress")
             atlas = self.atlas
             variables = dict(variables)
             run_ = atlas.start_run(
-                self.device, goal, variables, entity_vars=list(entity_vars)
+                self.device,
+                goal,
+                variables,
+                entity_vars=list(entity_vars),
+                generate=list(generate),
+                max_steps=max_steps,
             )
             try:
                 if self._driver is None:
@@ -126,6 +142,19 @@ class Console:
             self._answer = {name: value}
             self._need = None
             self._answered.set()
+
+    def reveal(self, name: str) -> str:
+        """A generated variable of the current (or last) run, in clear: what the
+        page shows on demand only (KeyError if there is none of that name)."""
+        with self._lock:
+            run_ = self._run
+            generated = getattr(run_, "generated", None) or {}
+        value = generated[name]  # KeyError
+        if isinstance(value, Secret):
+            return value.reveal()
+        if isinstance(value, File):
+            return value.path
+        return str(value)
 
     def stop(self) -> bool:
         """Abort the current run (also while it waits for a variable): the worker
@@ -203,4 +232,13 @@ class Console:
                     "options": need.options if need.kind == "choice" else None,
                 },
                 "log": list(self._log),
+                # task 21: names Atlas created; secret values never in here
+                "generated": [
+                    {
+                        "name": name,
+                        "secret": isinstance(value, Secret),
+                        "value": value if isinstance(value, str) else None,
+                    }
+                    for name, value in (getattr(run_, "generated", None) or {}).items()
+                ],
             }

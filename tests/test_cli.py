@@ -57,6 +57,7 @@ class StubRun:
         self.finished = None
         self.reports = []
         self.provided = {}
+        self.generated = {}
 
     def next_step(self, obs):
         a = self.actions.pop(0)
@@ -82,10 +83,13 @@ class StubAtlas:
         self.started = None
         self.max_steps = None
 
-    def start_run(self, device_id, goal, variables, entity_vars=(), resolvables=()):
+    def start_run(
+        self, device_id, goal, variables, entity_vars=(), resolvables=(), generate=()
+    ):
         self.started = (device_id, goal, dict(variables))
         self.entity_vars = list(entity_vars)
         self.resolvables = list(resolvables)
+        self.generate = list(generate)
         return self.run
 
 
@@ -1075,3 +1079,52 @@ def test_full_run_password_resolvable_with_ai_text_kind(monkeypatch, store):
         for name in list(names):
             rows += [repr(row) for row in conn.execute(text(f'SELECT * FROM "{name}"'))]
     assert pw not in "\n".join(rows)
+
+
+# ---- task 21: generated variables ------------------------------------------------------
+
+
+def test_parse_generate():
+    from adb_atlas.cli import parse_generate
+
+    specs = parse_generate(["username", "pw:password", "pseudo:text:8-20, a:b"])
+    assert [(g.name, g.kind, g.hint) for g in specs] == [
+        ("username", "text", ""),
+        ("pw", "password", ""),
+        ("pseudo", "text", "8-20, a:b"),
+    ]
+
+
+def test_bad_generate_exits_2(stubs):
+    stubs([act("done")])
+    assert invoke("--generate", "pw:email").exit_code == 2
+    assert invoke("--generate", "bad name").exit_code == 2
+
+
+def test_generate_passed_and_values_printed_secrets_masked(stubs):
+    atlas, run, _ = stubs([act("done")])
+    run.generated = {"username": "bob_42", "pw": Secret("Zx9!secretpw-_aa")}
+    r = invoke("--generate", "username", "--generate", "pw:password")
+    assert r.exit_code == 0, r.output
+    assert [g.name for g in atlas.generate] == ["username", "pw"]
+    assert atlas.generate[1].kind == "password"
+    assert "username = bob_42" in r.output
+    assert "pw = ***" in r.output and "Zx9!secretpw-_aa" not in r.output
+    assert "--reveal-generated" in r.output
+
+
+def test_reveal_generated_prints_secrets(stubs):
+    _, run, _ = stubs([act("failed", reason="x")])
+    run.generated = {"pw": Secret("Zx9!secretpw-_aa")}
+    r = invoke("--generate", "pw:password", "--reveal-generated")
+    assert r.exit_code == 1  # printed even when the run failed
+    assert "pw = Zx9!secretpw-_aa" in r.output
+
+
+def test_generated_secret_masked_in_driven_lines(stubs):
+    # an action line naming a generated secret is masked like a given secret
+    _, run, _ = stubs([act("tap", reason="typed Zx9secretpw"), act("done")])
+    run.generated = {"pw": Secret("Zx9secretpw")}
+    r = invoke("--generate", "pw:password")
+    assert r.exit_code == 0, r.output
+    assert "[atlas] tap" in r.output and "Zx9secretpw" not in r.output

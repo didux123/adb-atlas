@@ -22,6 +22,8 @@
     <label>But <textarea id="goal" rows="2" required placeholder="Envoyer {message} à {contact}"></textarea></label>
     <label>App (optionnel, lancée à froid) <input id="app" placeholder="com.whatsapp"></label>
     <label>Variables d'entité (optionnel, séparées par des virgules) <input id="entity" placeholder="contact"></label>
+    <label>Variables à générer (optionnel, <code>nom[:type[:indice]]</code> séparées par des virgules ; type text, password ou code) <input id="generate" placeholder="pseudo:text:8 à 20 caractères, mdp:password"></label>
+    <label>Étapes max (optionnel, 1 à 500) <input id="max-steps" type="number" min="1" max="500" step="1" placeholder="30"></label>
     <fieldset>
       <legend>Variables</legend>
       <div id="var-rows"></div>
@@ -51,6 +53,8 @@
 <section>
   <h2>Variables du run <span class="muted">(masquées)</span></h2>
   <ul id="variables"></ul>
+  <h2>Générées <span class="muted">(créées par Atlas)</span></h2>
+  <ul id="generated"></ul>
   <h2>Journal</h2>
   <table>
     <thead><tr><th>#</th><th>Source</th><th>Détail</th><th>État</th></tr></thead>

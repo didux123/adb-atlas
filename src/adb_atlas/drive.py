@@ -48,6 +48,15 @@ def redact(text: str, variables: Mapping[str, VariableValue]) -> str:
     return text
 
 
+def masking(run_: Any, variables: Mapping[str, VariableValue]) -> dict[str, Any]:
+    """The variables to mask lines with: the caller's plus the ones Atlas
+    created in the run (task 21: a generated password is a Secret too)."""
+    generated = getattr(run_, "generated", None)
+    if not isinstance(generated, Mapping) or not generated:
+        return dict(variables)
+    return {**generated, **variables}
+
+
 def describe(action: Action) -> str:
     """One line; never prints typed text (it may be a secret)."""
     target = ""
@@ -120,10 +129,11 @@ def drive(
                 first = False
                 obs = with_device_info(obs, driver)
             action = run_.next_step(obs)
+            masked = masking(run_, variables)
             if verbose:  # one line per AI call (already masked; masked again)
                 for line in getattr(run_, "pop_ai_calls", list)():
-                    echo(redact(line, variables))
-            echo(redact(describe(action), variables))
+                    echo(redact(line, masked))
+            echo(redact(describe(action), masked))
             if action.type == "done":
                 run_.finish("done")
                 break
@@ -162,7 +172,7 @@ def drive(
         echo("aborted")
         code = 130
     except Exception as e:  # noqa: BLE001  # keep the run from staying "running"
-        detail = f": {redact(str(e), variables)}" if verbose else ""
+        detail = f": {redact(str(e), masking(run_, variables))}" if verbose else ""
         echo(f"error: {type(e).__name__}{detail}", err=True)
         code = 1
         finish_quietly(run_, "failed")  # a crash, not a user abort

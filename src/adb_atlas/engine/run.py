@@ -9,6 +9,7 @@ from typing import TYPE_CHECKING, Any, Literal
 from adb_atlas.ai.schema import Navigator
 from adb_atlas.contract import (
     Action,
+    GenerateSpec,
     MissingVariable,
     Observation,
     Outcome,
@@ -20,6 +21,7 @@ from adb_atlas.contract import (
 )
 from adb_atlas.engine import serve
 from adb_atlas.engine.discover import ALREADY_SERVED_HINT, Discovery
+from adb_atlas.engine.generation import Generation
 from adb_atlas.engine.instances import Instances
 from adb_atlas.engine.observe import observe
 from adb_atlas.engine.query import Queries
@@ -71,7 +73,7 @@ def expected_instance(recipe: Recipe) -> tuple[InstanceNode, ...]:
     return tuple(InstanceNode(template=n.template) for n in recipe.instance)
 
 
-class Run(Serving, Discovery, Queries, Replays, Instances):
+class Run(Serving, Discovery, Generation, Queries, Replays, Instances):
     def __init__(
         self,
         *,
@@ -84,6 +86,7 @@ class Run(Serving, Discovery, Queries, Replays, Instances):
         navigator: Navigator,
         entity_vars: Sequence[str] = (),
         resolvables: Sequence[ResolvableSpec] = (),
+        generate: Sequence[GenerateSpec] = (),
     ) -> None:
         self.id = run_id
         self.device_id = device_id
@@ -96,6 +99,12 @@ class Run(Serving, Discovery, Queries, Replays, Instances):
         self._resolvables: dict[str, ResolvableSpec] = {
             spec.name: spec for spec in resolvables
         }
+        # variables Atlas may create itself (task 21, engine/generation.py)
+        self._generate_specs: dict[str, GenerateSpec] = {g.name: g for g in generate}
+        self._generated: dict[str, VariableValue] = {}
+        self._regenerations: dict[str, int] = {}
+        self._gen_asked: set[str] = set()
+        self._just_generated: set[str] = set()
         # need_variable emitted in this run: name → (what was asked, screen ident);
         # a type_text of that name learned on that screen stores it (stable names)
         self._needs: dict[str, tuple[MissingVariable, str | None]] = {}
@@ -236,6 +245,8 @@ class Run(Serving, Discovery, Queries, Replays, Instances):
             name: self._as_secret(name, value) for name, value in variables.items()
         }
         self._variables.update(given)
+        for name in given:  # the caller's value: no longer one Atlas created
+            self._generated.pop(name, None)
         self._store.update_run_variables(self.id, serve.mask_variables(self._variables))
         resume, self._need_resume = self._need_resume, None
         if resume is not None and resume in given and self._recipe is not None:
@@ -249,8 +260,11 @@ class Run(Serving, Discovery, Queries, Replays, Instances):
             return value
         asked = self._needs.get(name)
         spec = self._resolvables.get(name)
-        secret = (asked is not None and asked[0].secret) or (
-            spec is not None and spec.secret
+        gen = self._generate_specs.get(name)
+        secret = (
+            (asked is not None and asked[0].secret)
+            or (spec is not None and spec.secret)
+            or (gen is not None and gen.secret)
         )
         return Secret(value) if secret else value
 

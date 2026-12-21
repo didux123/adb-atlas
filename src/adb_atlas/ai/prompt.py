@@ -76,6 +76,19 @@ type_text: element_index + text_template; swipe: direction; launch_app: package;
 push_file: file_var; need_variable: missing; query: query (installed_apps, \
 current_app or device_info); back / home / wait: nothing.
 - swipe "direction" is the direction the FINGER moves: "up" scrolls content to reveal items further down a list/feed; "down" reveals items above (back to top / pull to refresh); "left"/"right" move horizontal pagers and carousels.
+- For a wheel, picker or carousel (a date or year wheel...), give at most 3 swipes in \
+a row, then you will see the result and can continue: one swipe may move by several \
+items. Any swipe after the 3rd in a row is dropped.
+- When "Atlas may create" variables are listed and a field needs one of them that \
+is not in Variables, do not use need_variable: reference it with its template (e.g. \
+{{username}}) in the recipe. For a "text" one, also give its value in "generated" \
+(e.g. {{"username": "lea_martin_93"}}): it must obey the constraints visible on \
+the screen and the hint, at most 100 printable characters, and appear only in \
+"generated", never literally in a text_template. Never invent a value for a \
+"password" or "code" one: Atlas creates it and you never see it. If a value was \
+refused (e.g. "username already taken"), give a new value in "generated" (text) or \
+emit need_variable with that name (password/code). Hint "generate NAME": return a \
+value for NAME in "generated".
 - Use "field_role" to say what a field is for (e.g. recipient, message body).
 - If the target app is not in the foreground, use `launch_app` with a package from \
 Installed apps; never search the home screen/app drawer for an app icon; a package \
@@ -109,6 +122,14 @@ def _user_text(req: NavigatorRequest) -> str:
         for r in req.resolvables:
             desc = f": {r.description}" if r.description else ""
             lines.append(f"- {r.name} ({r.kind}){desc}")
+    if req.generatable:
+        lines += [
+            "",
+            "Atlas may create (when a field needs them and they are missing):",
+        ]
+        for g in req.generatable:
+            hint = f": {g.hint}" if g.hint else ""
+            lines.append(f"- {g.name} ({g.kind}){hint}")
     lines += ["", f"Previous screen: {req.previous_screen or '(none)'}", "", "History:"]
     lines += [f"- {h}" for h in req.history] or ["(none)"]
     if req.hint:

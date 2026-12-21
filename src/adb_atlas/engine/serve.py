@@ -319,6 +319,8 @@ def convert_response(
         if node is not None:
             fresh[pos] = (node, step.selectors[0])
         steps.append(step)
+    steps = cap_swipes(steps)  # task 21: the AI re-observes after 3 swipes
+    fresh = {pos: f for pos, f in fresh.items() if pos < len(steps)}
     return steps, fresh
 
 
@@ -368,6 +370,24 @@ def collapse_swipes(steps: list[RecipeStep]) -> list[RecipeStep]:
     if run:
         flush(None)
     return out
+
+
+# swipes in a row a recipe may hold (task 21): a blind sequence on a picker wheel
+# overshoots (one swipe can move several items); the AI re-observes after them
+MAX_CONSECUTIVE_SWIPES = 3
+
+
+def cap_swipes(
+    steps: list[RecipeStep], limit: int = MAX_CONSECUTIVE_SWIPES
+) -> list[RecipeStep]:
+    """`steps` cut right after the `limit`-th consecutive swipe (any direction):
+    everything after it is dropped, so the AI looks at the result first."""
+    run = 0
+    for pos, step in enumerate(steps):
+        run = run + 1 if step.type == "swipe" else 0
+        if run >= limit and pos + 1 < len(steps):
+            return steps[: pos + 1]
+    return steps
 
 
 def merge_selectors(

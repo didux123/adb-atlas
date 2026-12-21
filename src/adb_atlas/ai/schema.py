@@ -1,10 +1,13 @@
 """Request/response models exchanged with the AI navigator."""
 
+from collections.abc import Sequence
 from typing import Annotated, Any, Literal, Protocol
 
 from pydantic import BaseModel, Field, field_validator, model_validator
 
-from adb_atlas.contract import MissingVariable, QueryKind, ResolvableSpec
+from adb_atlas.contract import GenerateSpec, MissingVariable, QueryKind, ResolvableSpec
+from adb_atlas.generate import text_value_problem
+from adb_atlas.templates import literal_leaks
 
 
 class VariableInfo(BaseModel):
@@ -36,6 +39,8 @@ class NavigatorRequest(BaseModel):
     entity_vars: list[str] = []
     # inputs the caller can supply on request (need_variable), not given yet
     resolvables: list[ResolvableSpec] = []
+    # variables Atlas may create itself (task 21); text ones are written by the AI
+    generatable: list[GenerateSpec] = []
 
 
 AiActionType = Literal[
@@ -128,6 +133,13 @@ class NavigatorResponse(BaseModel):
         "same whatever the variables (generic).",
     )
 
+    generated: dict[str, str] = Field(
+        default={},
+        description="Values you create for generatable TEXT variables, by name "
+        '(e.g. {"username": "lea_martin_93"}): only when a field needs one that '
+        "has no value yet, or to replace a refused one. Never for password/code.",
+    )
+
     @field_validator("screen_instance", mode="before")
     @classmethod
     def _plain_templates(cls, value: Any) -> Any:
@@ -138,6 +150,44 @@ class NavigatorResponse(BaseModel):
 
     def instance_templates(self) -> list[str]:
         return [ref.template for ref in self.screen_instance]
+
+
+def generated_error(
+    resp: NavigatorResponse, specs: Sequence[GenerateSpec]
+) -> str | None:
+    """Why the answer's `generated` values are refused (None: valid). Only
+    generatable names of kind text; printable, <= 100 characters; never written
+    literally in a text_template (the recipe references {name})."""
+    if not resp.generated:
+        return None
+    kinds = {spec.name: spec.kind for spec in specs}
+    for name, value in resp.generated.items():
+        kind = kinds.get(name)
+        if kind is None:
+            return f'"generated" names a variable that is not generatable: {name}'
+        if kind != "text":
+            return (
+                f'"generated" must not contain {name}: a {kind} is created by '
+                "Atlas, never by you (use {" + name + "} in the recipe)"
+            )
+        problem = text_value_problem(value)
+        if problem is not None:
+            return f'"generated" value of {name} {problem}'
+    leaked = sorted(
+        {
+            name
+            for action in resp.actions
+            if action.text_template
+            for name in literal_leaks(action.text_template, resp.generated)
+        }
+    )
+    if leaked:
+        return (
+            "Your text_template contains the literal generated value of "
+            f"{', '.join(leaked)}. Use the {{name}} template, the value goes in "
+            '"generated" only.'
+        )
+    return None
 
 
 class AiAttempt(BaseModel):

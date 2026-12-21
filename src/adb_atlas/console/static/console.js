@@ -7,6 +7,8 @@
   const TOKEN = meta("csrf-token");
   const WEB = meta("atlas-web").replace(/\/+$/, "");
   let shownNeed = null; // "name|kind" of the need form on screen
+  const revealed = new Map(); // generated secret name -> value shown on demand
+  let revealedRun = null; // run whose revealed values are kept
 
   function el(tag, text, cls) {
     const node = document.createElement(tag);
@@ -57,12 +59,15 @@
       });
     }
     const entity = $("entity").value.split(",").map((s) => s.trim()).filter(Boolean);
+    const maxSteps = $("max-steps").value.trim();
     try {
       await post("/api/start", {
         goal: $("goal").value,
         app: $("app").value.trim() || null,
         entity_vars: entity,
         variables,
+        generate: $("generate").value,
+        max_steps: maxSteps ? Number(maxSteps) : null,
       });
       // secret values are not kept in the page once sent
       for (const box of document.querySelectorAll(".var-secret:checked")) {
@@ -131,6 +136,42 @@
     }
   });
 
+  // ---- generated variables ---------------------------------------------------
+  // text values come with the state; a secret (password, code) only on demand
+  async function reveal(name) {
+    try {
+      const data = await post("/api/reveal", { name });
+      revealed.set(name, data.value);
+    } catch (err) {
+      revealed.set(name, `(${err.message})`);
+    }
+    refresh();
+  }
+
+  function renderGenerated(runId, generated) {
+    if (runId !== revealedRun) { revealed.clear(); revealedRun = runId; }
+    const items = generated.map((g) => {
+      const li = el("li");
+      if (!g.secret) {
+        li.textContent = `${g.name} = ${g.value ?? ""}`;
+      } else if (revealed.has(g.name)) {
+        li.append(el("span", `${g.name} = ${revealed.get(g.name)}`), " ");
+        const hide = el("button", "masquer");
+        hide.type = "button";
+        hide.addEventListener("click", () => { revealed.delete(g.name); refresh(); });
+        li.append(hide);
+      } else {
+        li.append(el("span", `${g.name} = ***`), " ");
+        const show = el("button", "afficher");
+        show.type = "button";
+        show.addEventListener("click", () => reveal(g.name));
+        li.append(show);
+      }
+      return li;
+    });
+    $("generated").replaceChildren(...items);
+  }
+
   // ---- live view ------------------------------------------------------------
   function renderTimeline(steps, calls) {
     const items = [];
@@ -178,6 +219,7 @@
     const vars = Object.entries(state.variables || {}).map(([k, v]) =>
       el("li", `${k} = ${typeof v === "string" ? v : JSON.stringify(v)}`));
     $("variables").replaceChildren(...vars);
+    renderGenerated(state.run_id, state.generated || []);
     renderTimeline(state.steps || [], state.ai_calls || []);
     $("log").textContent = (state.log || [])
       .map((l) => (l.err ? `! ${l.text}` : l.text)).join("\n");
