@@ -155,7 +155,7 @@ class Console:
                 run_,
                 driver,
                 variables,
-                verbose=True,  # every line is masked by drive
+                verbose=False,  # no exception details in the page
                 launch=launch,
                 on_need=self._on_need,
                 echo=self._echo,

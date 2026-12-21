@@ -7,6 +7,8 @@ No secret value is ever sent back: the page only sees masked variables."""
 from __future__ import annotations
 
 import secrets
+from collections.abc import AsyncIterator
+from contextlib import asynccontextmanager
 from pathlib import Path
 from typing import Any
 
@@ -87,6 +89,20 @@ def _summary_call(c: dict[str, Any]) -> dict[str, Any]:
     }
 
 
+SHUTDOWN_WAIT = 5.0
+
+
+def shutdown(console: Console, timeout: float = SHUTDOWN_WAIT) -> None:
+    """Server stopping (Ctrl-C): abort the run so it never stays "running"."""
+    console.stop()
+    console.wait_idle(timeout)
+
+
+def _same_token(sent: str, token: str) -> bool:
+    # bytes: compare_digest raises TypeError on a non-ASCII str
+    return secrets.compare_digest(sent.encode("utf-8"), token.encode("utf-8"))
+
+
 def create_app(
     console: Console,
     *,
@@ -94,8 +110,17 @@ def create_app(
     port: int = 8766,
     web_url: str | None = None,
 ) -> FastAPI:
+    @asynccontextmanager
+    async def lifespan(_: FastAPI) -> AsyncIterator[None]:
+        yield
+        shutdown(console)
+
     app = FastAPI(
-        title="ADB Atlas console", docs_url=None, redoc_url=None, openapi_url=None
+        title="ADB Atlas console",
+        docs_url=None,
+        redoc_url=None,
+        openapi_url=None,
+        lifespan=lifespan,
     )
     templates = Jinja2Templates(directory=str(HERE / "templates"))
     app.mount("/static", StaticFiles(directory=str(HERE / "static")), name="static")
@@ -118,7 +143,7 @@ def create_app(
             return JSONResponse({"detail": "forbidden host"}, status_code=403)
         if request.method not in SAFE_METHODS:
             sent = request.headers.get("x-csrf-token", "")
-            if not same_origin(request) or not secrets.compare_digest(sent, token):
+            if not same_origin(request) or not _same_token(sent, token):
                 return JSONResponse({"detail": "forbidden"}, status_code=403)
         response: Response = await call_next(request)
         response.headers["Content-Security-Policy"] = CSP

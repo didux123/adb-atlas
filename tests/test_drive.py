@@ -78,3 +78,32 @@ def test_secret_values_masked_in_echo():
     lines, echo = collect()
     drive(run, StubDriver(), {"p": Secret("s3cr3t")}, echo=echo)
     assert all("s3cr3t" not in line for line, _ in lines)
+
+
+def test_stop_while_waiting_for_a_variable_says_stopped_by_user():
+    run = StubRun([need(name="lieu", description="où ?")])
+    lines, echo = collect()
+    stopped = {"now": False}
+
+    def on_need(missing):
+        stopped["now"] = True  # the user pressed Stop during the pause (→ None)
+
+    code = drive(
+        run,
+        StubDriver(),
+        {},
+        on_need=on_need,
+        echo=echo,
+        should_stop=lambda: stopped["now"],
+    )
+    assert code == 130 and run.finished == "aborted"
+    texts = [line for line, _ in lines]
+    assert "stopped by user" in texts
+    assert not any(t.startswith("missing variable") for t in texts)
+
+
+def test_should_stop_says_stopped_by_user():
+    run = StubRun([act("tap"), act("done")])
+    lines, echo = collect()
+    drive(run, StubDriver(), {}, should_stop=lambda: True, echo=echo)
+    assert ("stopped by user", False) in lines and run.finished == "aborted"

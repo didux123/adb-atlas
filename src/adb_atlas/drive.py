@@ -28,6 +28,10 @@ Echo = Callable[..., None]
 OnNeed = Callable[[MissingVariable], Mapping[str, VariableValue] | None]
 
 
+class _Stopped(Exception):
+    """should_stop() said so: the run ends "aborted" (code 130)."""
+
+
 def redact(text: str, variables: Mapping[str, VariableValue]) -> str:
     """Mask every Secret value (whole token) of the run."""
     values = sorted(
@@ -110,7 +114,7 @@ def drive(
             driver.execute(launch)
         while True:
             if should_stop is not None and should_stop():
-                raise KeyboardInterrupt
+                raise _Stopped
             obs = driver.observe()
             if first:  # device profile once per run; later via `query device_info`
                 first = False
@@ -141,6 +145,8 @@ def drive(
                     variables.update(given)  # redacted from now on
                     run_.provide(dict(given))
                     continue
+                if should_stop is not None and should_stop():
+                    raise _Stopped  # the user stopped during the pause
                 name = missing.name if missing else "?"
                 desc = missing.description if missing else ""
                 line = f"missing variable: {name} {printable(desc)}".rstrip()
@@ -149,6 +155,9 @@ def drive(
                 code = 2
                 break
             run_.report(driver.execute(action))  # a wait sleeps inside execute
+    except _Stopped:
+        echo("stopped by user")
+        code = 130
     except KeyboardInterrupt:
         echo("aborted")
         code = 130

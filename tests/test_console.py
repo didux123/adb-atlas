@@ -344,10 +344,12 @@ def test_console_command_requires_db_url(monkeypatch):
     assert r.exit_code == 1 and "ATLAS_DB_URL" in r.output
 
 
-def test_console_command_serves_on_loopback_without_touching_the_phone(monkeypatch):
+def test_console_command_serves_on_loopback_without_touching_the_phone(
+    monkeypatch, tmp_path
+):
     import uvicorn
 
-    monkeypatch.setenv("ATLAS_DB_URL", "sqlite+pysqlite:///:memory:")
+    monkeypatch.setenv("ATLAS_DB_URL", f"sqlite+pysqlite:///{tmp_path}/a.db")
     seen = {}
     monkeypatch.setattr(
         uvicorn, "run", lambda app, host, port: seen.update(host=host, port=port)
@@ -361,3 +363,80 @@ def test_console_command_serves_on_loopback_without_touching_the_phone(monkeypat
     r = CliRunner().invoke(cli_mod.app, ["console", "--device", "S"])
     assert r.exit_code == 0, r.output
     assert seen == {"host": "127.0.0.1", "port": 8766}
+
+
+# ---- hardening -------------------------------------------------------------------
+
+
+def test_non_ascii_csrf_token_is_403_not_500(setup):
+    t = setup(password_script())
+    r = t.client.post(
+        "/api/stop",
+        headers={"Origin": BASE, "X-CSRF-Token": "é".encode()},  # raw bytes,
+    )
+    assert r.status_code == 403
+
+
+def test_shutdown_stops_the_run_and_waits(setup):
+    script = [resp([need_action(name="x", kind="text")])]
+    t = setup(script)
+    with TestClient(
+        create_app(t.console, host="127.0.0.1", port=8766), base_url=BASE
+    ) as client:
+        page = client.get("/").text
+        token = re.search(r'name="csrf-token" content="([^"]+)"', page).group(1)
+        r = client.post(
+            "/api/start",
+            json={"goal": "G"},
+            headers={"X-CSRF-Token": token, "Origin": BASE},
+        )
+        assert r.status_code == 200
+        wait_until(lambda: t.console.need is not None)
+    # leaving the context runs the lifespan shutdown
+    assert not t.console.busy
+    assert t.state()["status"] == "aborted"
+
+
+def test_stop_during_need_logs_stopped_by_user(setup):
+    script = [resp([need_action(name="x", kind="text")])]
+    t = setup(script)
+    assert t.post("/api/start", {"goal": "G"}).status_code == 200
+    wait_until(lambda: t.console.need is not None)
+    t.post("/api/stop")
+    t.console.wait_idle(5)
+    s = t.state()
+    texts = [line["text"] for line in s["log"]]
+    assert "stopped by user" in texts and s["status"] == "aborted"
+    assert not any(x.startswith("missing variable") for x in texts)
+
+
+class BoomDriver(StubDriver):
+    def observe(self):
+        raise RuntimeError("detail with tok3nvalue inside")
+
+
+def test_console_log_has_no_exception_details():
+    run = EndlessRun([])
+    console = Console("S", lambda: StubAtlas(run), lambda: BoomDriver())
+    console.start("G", {})
+    console.wait_idle(5)
+    log = [line["text"] for line in console.snapshot()["log"]]
+    assert log == ["error: RuntimeError"] and run.finished == "failed"
+
+
+def test_console_command_refuses_memory_sqlite(monkeypatch):
+    monkeypatch.setenv("ATLAS_DB_URL", "sqlite+pysqlite:///:memory:")
+    r = CliRunner().invoke(cli_mod.app, ["console", "--device", "S"])
+    assert r.exit_code == 1 and ":memory:" in r.output
+
+
+def test_console_command_non_loopback_warning(monkeypatch, tmp_path):
+    import uvicorn
+
+    monkeypatch.setenv("ATLAS_DB_URL", f"sqlite+pysqlite:///{tmp_path}/a.db")
+    monkeypatch.setattr(uvicorn, "run", lambda app, host, port: None)
+    r = CliRunner().invoke(
+        cli_mod.app, ["console", "--device", "S", "--host", "10.0.0.5"]
+    )
+    assert r.exit_code == 0
+    assert "only the Host header 10.0.0.5:8766 is accepted" in r.output

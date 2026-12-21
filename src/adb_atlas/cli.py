@@ -372,13 +372,22 @@ def console(
     from adb_atlas.console.app import create_app
     from adb_atlas.console.runner import Console
 
-    if not os.environ.get("ATLAS_DB_URL"):
+    db_url = os.environ.get("ATLAS_DB_URL")
+    if not db_url:
         typer.echo("ATLAS_DB_URL is not set", err=True)
+        raise typer.Exit(1)
+    if ":memory:" in db_url:  # one connection shared by the page and the run
+        typer.echo(
+            "ATLAS_DB_URL is an in-memory database (:memory:): the console needs "
+            "a file or PostgreSQL database",
+            err=True,
+        )
         raise typer.Exit(1)
     if host not in ("127.0.0.1", "localhost", "::1"):
         typer.echo(
-            f"warning: {host} is not loopback; anyone who can reach it can drive "
-            "the phone (the CSRF token is in the page)",
+            f"warning: {host} is not loopback; the console has no authentication: "
+            f"anyone who can reach {host}:{port} can open it and drive the phone "
+            f"(only the Host header {host}:{port} is accepted)",
             err=True,
         )
     runner_ = Console(  # Atlas and phone are built on the first start only
