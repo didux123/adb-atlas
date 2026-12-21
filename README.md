@@ -271,7 +271,7 @@ uv run atlas db upgrade     # migrations
 uv run atlas web            # page web en direct
 ```
 
-Options utiles de `run` : `--max-steps N`, `--verbose` (affiche les messages d'erreur, secrets masqués), `--app PACKAGE` (lance l'app avant). `run` et `navigate` envoient la fiche du téléphone avec la première observation, et répondent aux `query` de l'IA. Codes de sortie : 0 réussi, 1 échec, 2 variable manquante, 130 Ctrl-C. Une erreur inattendue (exception du pilote, du téléphone…) termine l'exécution en `failed` (code 1) ; seuls la variable manquante et Ctrl-C la terminent en `aborted`.
+Options utiles de `run` : `--max-steps N`, `--verbose` (affiche les messages d'erreur et une ligne par appel IA : résultat, durée, indice ; secrets masqués), `--app PACKAGE` (lance l'app avant). `run` et `navigate` envoient la fiche du téléphone avec la première observation, et répondent aux `query` de l'IA. Codes de sortie : 0 réussi, 1 échec, 2 variable manquante, 130 Ctrl-C. Une erreur inattendue (exception du pilote, du téléphone…) termine l'exécution en `failed` (code 1) ; seuls la variable manquante et Ctrl-C la terminent en `aborted`.
 
 ## Page web
 
@@ -282,6 +282,8 @@ uv run atlas web --host 127.0.0.1 --port 8765
 
 Vue en direct, en lecture seule : arbre des apps, écrans, recettes, exécutions et étapes, fiches des appareils (apps lançables). Sans ressource externe. Sur PostgreSQL elle utilise LISTEN (connexion directe ou de session) ; sur SQLite elle interroge périodiquement. Pour la voir bouger : `uv run python scripts/demo_seed.py` sur la même base.
 
+**Journal des appels IA.** La page d'une exécution (`/runs/<id>`) montre, intercalés avec les étapes, chaque appel à l'IA : modèle, durée, indice envoyé (boucle, échec d'exécution…), résultat (`ok`, `invalid` = réponse inutilisable donc redemandée, `error` = l'IA n'a pas répondu), la requête résumée (but, variables, historique, éléments de l'écran dans un bloc dépliable), chaque réponse brute de l'IA avec ses erreurs, et la recette finale. Elle se met à jour en direct. Les valeurs `Secret` sont remplacées par `***` partout avant stockage (y compris si l'IA les répète) ; la capture n'est jamais stockée dans ce journal (seulement « capture : oui/non »). Les réponses brutes sont tronquées à 20 ko, les erreurs à 2 ko. La liste des exécutions affiche le nombre d'appels IA de chacune.
+
 **Écoute sur 127.0.0.1 par défaut.** Il n'y a pas d'authentification : n'exposez pas la page (`--host 0.0.0.0` affiche un avertissement). Les captures stockées en base peuvent contenir des **données personnelles** (messages, contacts…).
 
 ## Limites connues
@@ -290,5 +292,8 @@ Vue en direct, en lecture seule : arbre des apps, écrans, recettes, exécutions
 - Une politique (recette d'un but) n'a qu'**un seul écran terminal**, reconnu par son seul identifiant d'écran.
 - Si l'écran terminal est aussi l'écran de départ, succès et échec ne se distinguent pas : le garde-fou de l'appelant doit surveiller ce cas.
 - La première connexion `uiautomator2` **installe des APK auxiliaires** sur le téléphone (Redmi 9A / MIUI : accepter l'installation par USB).
+- **MIUI (Xiaomi, Redmi, POCO) refuse par défaut les appuis simulés** (`SecurityException … INJECT_EVENTS`) : le pilote renvoie alors « input injection refused by the phone ». Activez dans *Paramètres → Paramètres supplémentaires → Options pour les développeurs* l'option **« Débogage USB (paramètres de sécurité) »** (demande souvent une carte SIM et un compte Mi), puis rebranchez le téléphone.
+- **« execution keeps failing »** : si la même action (même type, même sélecteur, mêmes coordonnées) échoue à l'exécution 3 fois de suite, Atlas termine l'exécution en `failed` avec ce motif suivi du début de l'erreur, au lieu de reproposer l'action jusqu'à `max_steps`. Il faut corriger la cause côté téléphone (permission, écran verrouillé, réglage MIUI ci-dessus…) puis relancer.
+- `ATLAS_MODEL` doit porter le **préfixe du fournisseur** (`mistral/…`, `gemini/…`) : sans lui, LiteLLM ne sait pas qui appeler et l'appel échoue.
 - `--secret k=v` (CLI) laisse la valeur dans l'**historique du shell** et dans la liste des processus (`ps`) : pour de vrais secrets, préférez l'API Python avec une valeur lue dans une variable d'environnement (`Secret(os.environ["MOT_DE_PASSE"])`) ; en CLI, `--secret password="$MOT_DE_PASSE"` évite l'historique mais pas `ps`.
 - **La validation sur téléphone réel reste à faire** : suivre [docs/e2e-checklist.md](docs/e2e-checklist.md). Pour les tests automatiques, lancez `uv run pytest` (ceux de PostgreSQL sont sautés sans `ATLAS_TEST_PG_URL`). Ils utilisent des dumps enregistrés et des doublures.
