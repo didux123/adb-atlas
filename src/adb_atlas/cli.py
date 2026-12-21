@@ -357,6 +357,41 @@ def web(
 
 
 @app.command()
+def console(
+    device: Annotated[str, typer.Option(help="ADB serial")],
+    host: Annotated[str, typer.Option()] = "127.0.0.1",
+    port: Annotated[int, typer.Option()] = 8766,
+    web_url: Annotated[
+        str,
+        typer.Option("--web-url", help="Base URL of `atlas web`, for run links"),
+    ] = "http://127.0.0.1:8765",
+) -> None:
+    """Serve a temporary console: give a goal, inject variables when asked."""
+    import uvicorn
+
+    from adb_atlas.console.app import create_app
+    from adb_atlas.console.runner import Console
+
+    if not os.environ.get("ATLAS_DB_URL"):
+        typer.echo("ATLAS_DB_URL is not set", err=True)
+        raise typer.Exit(1)
+    if host not in ("127.0.0.1", "localhost", "::1"):
+        typer.echo(
+            f"warning: {host} is not loopback; anyone who can reach it can drive "
+            "the phone (the CSRF token is in the page)",
+            err=True,
+        )
+    runner_ = Console(  # Atlas and phone are built on the first start only
+        device, atlas_factory=make_atlas, driver_factory=lambda: make_driver(device)
+    )
+    uvicorn.run(
+        create_app(runner_, host=host, port=port, web_url=web_url),
+        host=host,
+        port=port,
+    )
+
+
+@app.command()
 def devices() -> None:
     """List the stored device profiles."""
     rows = make_atlas().store.list_devices()
