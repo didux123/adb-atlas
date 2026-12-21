@@ -149,6 +149,20 @@ def local_state(root: UiNode) -> str:
     return hashlib.sha1(repr(state).encode()).hexdigest()
 
 
+def scroll_content(root: UiNode) -> str:
+    """Hash of the texts shown inside scrollable containers (list rows).
+
+    Ephemeral progress signal for a run (did a swipe move the list?). It reflects
+    user content, so it must never be stored.
+    """
+    texts: list[str] = []
+    for n in iter_nodes(root):
+        if n.scrollable:
+            texts.extend(f"{d.text}\x1f{d.content_desc}" for d in iter_nodes(n))
+            texts.append("\x1e")
+    return hashlib.sha1("\n".join(texts).encode()).hexdigest()
+
+
 def _has_area(n: UiNode) -> bool:
     x1, y1, x2, y2 = n.bounds
     return x2 > x1 and y2 > y1

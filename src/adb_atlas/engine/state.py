@@ -25,6 +25,7 @@ class Recipe:
     source: Source
     scope: str  # "goal" or "global" (obstacle)
     pos: int = 0  # next step to serve
+    scrolls: int = 0  # swipes re-served in this screen visit (scroll-until-visible)
 
 
 @dataclass
@@ -49,6 +50,7 @@ class ObsContext:
     fp: Fingerprint
     screen: ScreenRecord | None
     state: str
+    content: str = ""  # scroll_content hash: run memory only, never stored
 
     @property
     def ident(self) -> str:

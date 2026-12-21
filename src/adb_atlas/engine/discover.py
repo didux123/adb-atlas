@@ -37,7 +37,7 @@ class Discovery:
     _last_executed_goal_policy: int | None
     _transition_from: tuple[int, RecipeStep] | None
     _held_transition: tuple[int, RecipeStep] | None
-    _last_recipe_policy: int | None
+    _last_recipe: tuple[int, int] | None
 
     def _known_screen(self, ctx: ObsContext, resp: NavigatorResponse) -> ScreenRecord:
         """Store the screen the AI just described, and the transition that led to it."""
@@ -103,12 +103,13 @@ class Discovery:
         policy = self._store.save_policy(
             goal=None if resp.is_obstacle else self.goal,
             screen_id=screen_id,
-            recipe=steps,
+            recipe=serve.collapse_swipes(steps),
             scope=scope,
             completes_goal=completes,
         )
+        # this visit serves the steps as given; the stored recipe is collapsed
         self._recipe = Recipe(policy.id, screen_id, steps, completes, "ai", scope)
-        self._last_recipe_policy = policy.id
+        self._last_recipe = (policy.id, screen_id)
 
     def _repair(self, ctx: ObsContext) -> Action:
         """No selector of the current step resolves: re-identify with the AI."""
@@ -129,7 +130,9 @@ class Discovery:
             self._start_ai_recipe(screen.id, resp, steps)
             return self._serve(ctx, fresh)
         recipe.steps = serve.merge_selectors(recipe.steps, steps, offset)
-        self._store.update_policy_recipe(recipe.policy_id, recipe.steps)
+        self._store.update_policy_recipe(
+            recipe.policy_id, serve.collapse_swipes(recipe.steps)
+        )
         return self._serve(ctx, {offset + i: f for i, f in fresh.items()})
 
     def _extend(self, ctx: ObsContext, recipe: Recipe) -> Action:
@@ -145,7 +148,9 @@ class Discovery:
         offset = len(recipe.steps)
         recipe.steps = [*recipe.steps, *steps]
         recipe.pos, recipe.source = offset, "ai"
-        self._store.update_policy_recipe(recipe.policy_id, recipe.steps)
+        self._store.update_policy_recipe(
+            recipe.policy_id, serve.collapse_swipes(recipe.steps)
+        )
         if resp.goal_reached:
             recipe.completes_goal = True
             self._store.mark_completes_goal(recipe.policy_id)

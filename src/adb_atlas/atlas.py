@@ -28,6 +28,7 @@ class AtlasConfig:
     max_consecutive_failures: int = 2
     run_timeout: timedelta = field(default_factory=lambda: timedelta(minutes=30))
     sparse_min_interactive: int = 3
+    max_scrolls: int = 15  # swipes re-served per screen visit to reveal a target
 
     @classmethod
     def from_env(cls) -> AtlasConfig:

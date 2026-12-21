@@ -289,7 +289,13 @@ def test_swipe_loop_is_not_stored_forever(atlas_factory, store):
 def test_stuck_replayed_policy_is_deactivated(atlas_factory, store):
     # a stored 2-swipe policy that never gets anywhere: two failed runs deactivate it
     nav = FakeNavigator(
-        lambda req: resp("Liste", actions=[AiAction(type="swipe", direction="up")] * 2)
+        lambda req: resp(
+            "Liste",
+            actions=[
+                AiAction(type="swipe", direction="up"),
+                AiAction(type="swipe", direction="down"),  # not collapsed
+            ],
+        )
     )
     atlas = atlas_factory(nav, max_steps=2)
     for device in ("d0", "d1"):
@@ -307,29 +313,111 @@ def test_stuck_replayed_policy_is_deactivated(atlas_factory, store):
     assert len(nav.requests) == 2  # a later run asks the AI again
 
 
-def test_scroll_to_find_then_tap_is_learned(atlas_factory, store):
-    julien30 = idx_of("messages_list_30.xml", text="Julien")
-    nav = FakeNavigator(
-        [
-            resp("Liste", actions=[AiAction(type="swipe", direction="up")]),
-            resp("Liste", actions=[AiAction(type="swipe", direction="up")]),
-            resp("Liste", actions=[ai_tap(julien30)]),
-        ]
-    )
+LIST_NAMES = ("Paul", "Marie", "Julien")
+
+
+def list_page(*names: str) -> Observation:
+    """messages_list_3 with other contact names: same screen, different content."""
+    xml = read_fixture("messages_list_3.xml")
+    for i, old in enumerate(LIST_NAMES):
+        xml = xml.replace(old, f"@{i}@")
+    for i, new in enumerate(names):
+        xml = xml.replace(f"@{i}@", new)
+    return Observation(ui_dump=xml, package=MESSAGING, screen_size=(1080, 2400))
+
+
+SCROLL = [
+    list_page("Anne", "Bruno", "Chloé"),
+    list_page("David", "Emma", "Farid"),
+    list_page("Gaston", "Hélène", "Ilan"),
+    list_page("Jade", "Karim", "Léa"),
+]
+TARGET = list_page("Mona", "Julien", "Noé")
+
+
+def scroller(req):
+    """Swipe until a row shows Julien, then tap it."""
+    for line in req.elements:
+        if 'text="Julien"' in line:
+            return resp("Liste", actions=[ai_tap(int(line.split()[0][1:]))])
+    return resp("Liste", actions=[AiAction(type="swipe", direction="up")])
+
+
+def _walk(run, pages):
+    actions = []
+    for page in pages:
+        actions.append(run.next_step(page))
+        run.report(Outcome(ok=True))
+    return actions
+
+
+def test_scroll_until_visible_learned_then_replayed(atlas_factory, store):
+    nav = FakeNavigator(scroller)
     atlas = atlas_factory(nav)
-    pages = ["messages_list_3.xml", "messages_list_3.xml", "messages_list_30.xml"]
-    for device in ("d1", "d2"):
-        run = atlas.start_run(device, "Ouvrir {contact}", {"contact": "Julien"})
-        actions = []
-        for page in pages:
-            actions.append(run.next_step(obs(page)))
-            run.report(Outcome(ok=True))
-        assert [a.type for a in actions] == ["swipe", "swipe", "tap"]
-        run.finish("aborted")
-    assert len(nav.requests) == 3  # run d2 replayed everything
-    [policy] = _policies(store, actions[0].screen_id)
-    assert [s["type"] for s in policy["recipe"]] == ["swipe", "swipe", "tap"]
-    assert policy["failure"] == 0
+    goal = "Ouvrir {contact}"
+    r1 = atlas.start_run("d1", goal, {"contact": "Julien"})
+    learned = _walk(r1, [*SCROLL, TARGET])
+    assert [a.type for a in learned] == ["swipe"] * 4 + ["tap"]
+    assert not any(r.hint == "loop" for r in nav.requests)  # moving list = progress
+    r1.finish("aborted")
+    [policy] = _policies(store, learned[0].screen_id)
+    assert [s["type"] for s in policy["recipe"]] == ["swipe", "tap"]
+    assert policy["recipe"][1]["selectors"][0]["text"] == "{contact}"
+
+    calls = len(nav.requests)
+    r2 = atlas.start_run("d2", goal, {"contact": "Julien"})
+    replayed = _walk(r2, [*SCROLL, TARGET])
+    assert [a.type for a in replayed] == ["swipe"] * 4 + ["tap"]
+    assert all(a.source == "atlas" for a in replayed)
+    assert replayed[-1].target.bounds == (180, 560, 800, 620)  # the Julien row
+    assert len(nav.requests) == calls  # zero AI calls
+    assert _policies(store, learned[0].screen_id)[0]["failure"] == 0
+
+
+def test_end_of_list_stops_scrolling_and_asks_ai(atlas_factory):
+    nav = FakeNavigator(scroller)
+    atlas = atlas_factory(nav)
+    r1 = atlas.start_run("d1", "Ouvrir {contact}", {"contact": "Julien"})
+    _walk(r1, [*SCROLL, TARGET])
+    r1.finish("aborted")
+    calls = len(nav.requests)
+    r2 = atlas.start_run("d2", "Ouvrir {contact}", {"contact": "Zoé"})
+    actions = _walk(r2, [SCROLL[0], SCROLL[1], SCROLL[1]])  # list stops moving
+    assert [a.type for a in actions] == ["swipe", "swipe", "swipe"]
+    assert [a.source for a in actions] == ["atlas", "atlas", "ai"]
+    assert len(nav.requests) == calls + 1
+    assert nav.requests[-1].hint == "selector not found"
+
+
+def test_max_scrolls_bounds_rescrolling(atlas_factory):
+    nav = FakeNavigator(scroller)
+    atlas = atlas_factory(nav, max_scrolls=2)
+    r1 = atlas.start_run("d1", "Ouvrir {contact}", {"contact": "Julien"})
+    _walk(r1, [*SCROLL, TARGET])
+    r1.finish("aborted")
+    calls = len(nav.requests)
+    r2 = atlas.start_run("d2", "Ouvrir {contact}", {"contact": "Julien"})
+    actions = _walk(r2, SCROLL)  # replay swipe + 2 re-scrolls, then the AI
+    assert [a.source for a in actions] == ["atlas", "atlas", "atlas", "ai"]
+    assert nav.requests[-1].hint == "selector not found"
+    assert len(nav.requests) == calls + 1
+
+
+def test_penalty_only_hits_current_screen_policy(atlas_factory, store):
+    nav = FakeNavigator([resp("Liste", actions=[ai_tap(FAB)])])
+    atlas = atlas_factory(nav)
+    learn = atlas.start_run("d0", "G", {})
+    good = learn.next_step(obs("messages_list_3.xml"))
+    learn.finish("aborted")
+    nav = FakeNavigator(lambda req: resp(is_loading=True))  # screen B never saved
+    atlas = atlas_factory(nav, max_steps=2)
+    run = atlas.start_run("d1", "G", {})
+    assert run.next_step(obs("messages_list_3.xml")).source == "atlas"
+    run.report(Outcome(ok=True))
+    assert run.next_step(obs("conversation_empty.xml")).type == "wait"
+    a = run.next_step(obs("conversation_empty.xml"))
+    assert a.type == "failed" and a.reason == "max_steps"
+    assert _policies(store, good.screen_id)[0]["failure"] == 0
 
 
 # ---- N-2: redaction never touches indexes, ids or bounds --------------------------

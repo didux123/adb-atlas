@@ -27,6 +27,7 @@ from adb_atlas.screen.parse import (
     is_loading,
     local_state,
     parse_dump,
+    scroll_content,
 )
 
 if TYPE_CHECKING:
@@ -76,36 +77,52 @@ class Run(Discovery):
         # only goal-scoped policies may complete a goal (never global obstacles)
         self._last_executed_goal_policy: int | None = None
         self._transition_from: tuple[int, RecipeStep] | None = None
-        self._last_recipe_policy: int | None = None  # last recipe started this run
+        self._last_recipe: tuple[int, int] | None = (
+            None  # (policy, screen) last started
+        )
+        self._content: str | None = None  # previous observation's scroll_content
+        self._content_moved = False
         self._held_transition: tuple[int, RecipeStep] | None = None
 
     # ---- public API ------------------------------------------------------------------
 
     def next_step(self, obs: Observation) -> Action:
         self._check_open()
+        ctx = self._observe(obs)
         if self._steps >= self._config.max_steps:
-            return self._terminal("failed", "atlas", "max_steps", penalise=True)
+            current = ctx if isinstance(ctx, ObsContext) else None
+            return self._terminal(
+                "failed", "atlas", "max_steps", current, penalise=True
+            )
+        if isinstance(ctx, str):  # invalid dump or loading: nothing stored
+            return self._emit(Action(type="wait", source="atlas", reason=ctx))
+        hint = self._learn(ctx)
+        action = self._decide(ctx, hint)
+        self._ident, self._state, self._name = ctx.ident, ctx.state, ctx.name
+        self._content = ctx.content
+        return action
+
+    def _observe(self, obs: Observation) -> ObsContext | str:
         try:
             root = parse_dump(obs.ui_dump)
         except InvalidDump:
-            return self._emit(
-                Action(type="wait", source="atlas", reason="invalid dump")
-            )
+            return "invalid dump"
         if is_loading(root):
-            return self._emit(Action(type="wait", source="atlas", reason="loading"))
+            return "loading"
         fp = serve.fingerprint(root, obs, self._config.sparse_min_interactive)
         screen = self._store.match_screen(
             fp, obs.package, obs.activity, self._config.similarity_threshold
         )
         if screen is not None:
             self._store.touch_screen(screen.id, obs.locale, obs.app_version)
-        ctx = ObsContext(
-            obs=obs, root=root, fp=fp, screen=screen, state=local_state(root)
+        return ObsContext(
+            obs=obs,
+            root=root,
+            fp=fp,
+            screen=screen,
+            state=local_state(root),
+            content=scroll_content(root),
         )
-        hint = self._learn(ctx)
-        action = self._decide(ctx, hint)
-        self._ident, self._state, self._name = ctx.ident, ctx.state, ctx.name
-        return action
 
     def report(self, outcome: Outcome) -> None:
         self._check_open()
@@ -140,8 +157,13 @@ class Run(Discovery):
         if self._transition_from is not None and ctx.screen is not None:
             self._record_transition(ctx.screen.id)
         exempt = pending is not None and pending.step.type in NO_CHANGE_TYPES
-        # whatever the step type: an exempt swipe must not hide a loop
-        if ctx.ident == self._ident and ctx.state == self._state:
+        # whatever the step type, but a list that moved is progress
+        self._content_moved = ctx.content != self._content
+        if (
+            ctx.ident == self._ident
+            and ctx.state == self._state
+            and not self._content_moved
+        ):
             self._streak += 1
         else:
             self._streak = 1
@@ -202,7 +224,7 @@ class Run(Discovery):
                     "atlas",
                     policy.scope,
                 )
-                self._last_recipe_policy = policy.id
+                self._last_recipe = (policy.id, ctx.screen.id)
                 return self._serve(ctx)
         return self._ask(ctx, hint)
 
@@ -228,10 +250,39 @@ class Run(Discovery):
                     )
                     self._recipe = None
                     return self._terminal("failed", "atlas", "selector not found", ctx)
+                if self._can_rescroll(recipe):  # target not visible yet: swipe again
+                    recipe.scrolls += 1
+                    swipe = recipe.steps[pos - 1]
+                    return self._emit_step(ctx, recipe, pos - 1, swipe, None, source)
                 return self._repair(ctx)
             target = serve.node_target(found[1], found[0], ctx.obs.screen_size)
         elif step.rel_point is not None:
             target = Target(rel_point=step.rel_point)
+        action = self._emit_step(ctx, recipe, pos, step, target, source)
+        if action.type != "need_variable":
+            recipe.pos += 1
+        return action
+
+    def _can_rescroll(self, recipe: Recipe) -> bool:
+        """Scroll-until-visible: previous step a swipe, list still moving, bounded."""
+        return (
+            recipe.pos > 0
+            and recipe.steps[recipe.pos - 1].type == "swipe"
+            and self._content_moved
+            and recipe.scrolls < self._config.max_scrolls
+        )
+
+    def _emit_step(
+        self,
+        ctx: ObsContext,
+        recipe: Recipe,
+        pos: int,
+        step: RecipeStep,
+        target: Target | None,
+        source: Source,
+    ) -> Action:
+        """Turn a recipe step into an Action, record it and make it pending."""
+        assert ctx.screen is not None
         reason = f"{ctx.screen.name} — step {pos + 1}/{len(recipe.steps)}"
         try:
             action = serve.step_action(
@@ -264,7 +315,6 @@ class Run(Discovery):
         )
         self._history.append(serve.history_line(ctx.screen.name, step))
         self._history = self._history[-HISTORY_SIZE:]
-        recipe.pos += 1
         return action
 
     def _emit(
@@ -300,11 +350,18 @@ class Run(Discovery):
         """Return done/failed and end the run.
 
         `penalise`: the run got stuck (max_steps, impossible), so the last recipe
-        started in this run takes a failure and a stuck policy gets deactivated.
+        started in this run takes a failure (only if it belongs to the current
+        screen) and a stuck policy gets deactivated.
         """
-        if penalise and self._last_recipe_policy is not None:
+        last = self._last_recipe
+        if (
+            penalise
+            and last is not None
+            and ctx is not None
+            and last[1] == ctx.screen_id
+        ):
             self._store.record_policy_failure(
-                self._last_recipe_policy, self._config.max_consecutive_failures
+                last[0], self._config.max_consecutive_failures
             )
         action = Action(
             type=status,

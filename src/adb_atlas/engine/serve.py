@@ -237,6 +237,22 @@ def merge_offset(
     return None
 
 
+def collapse_swipes(steps: list[RecipeStep]) -> list[RecipeStep]:
+    """Consecutive swipes in one direction become one step (re-served until the
+    next step's target shows up), so a recipe does not encode a list's length."""
+    out: list[RecipeStep] = []
+    for step in steps:
+        prev = out[-1] if out else None
+        if (
+            prev is not None
+            and step.type == prev.type == "swipe"
+            and step.direction == prev.direction
+        ):
+            continue
+        out.append(step)
+    return out
+
+
 def merge_selectors(
     old: list[RecipeStep], new: list[RecipeStep], offset: int
 ) -> list[RecipeStep]:
