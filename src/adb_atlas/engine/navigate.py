@@ -27,8 +27,8 @@ from adb_atlas.engine import serve
 from adb_atlas.engine.observe import observe
 from adb_atlas.engine.run import RunFinishedError
 from adb_atlas.engine.state import ObsContext
-from adb_atlas.knowledge.store import AtlasStore, ScreenRecord
-from adb_atlas.recipe import RecipeStep
+from adb_atlas.knowledge.store import AtlasStore, ScreenRecord, SideEffectSteps
+from adb_atlas.recipe import RecipeStep, step_signatures
 
 if TYPE_CHECKING:
     from adb_atlas.atlas import AtlasConfig
@@ -38,6 +38,8 @@ USABLE_TYPES = frozenset({"tap", "long_press", "back", "swipe", "home", "launch_
 # a global obstacle's recipe may also type (e.g. a "later" field) or wait
 OBSTACLE_TYPES = USABLE_TYPES | {"type_text", "wait"}
 NEEDS_TARGET = frozenset({"tap", "long_press"})
+# the only actions allowed into a goal terminal screen (they never trigger a goal)
+SAFE_INTO_TERMINAL = frozenset({"back", "home", "launch_app"})
 _PLACEHOLDER = re.compile(r"\{(\w+)\}")
 
 EdgeKey = tuple[int, int, str]
@@ -88,6 +90,24 @@ def edges_from(
         key = (a, b, json.dumps(t["action"], sort_keys=True))
         out.append(Edge(a, b, step, int(t.get("count") or 1), key))
     return out
+
+
+def side_effect(edge: Edge, fx: SideEffectSteps) -> bool:
+    """An edge that may redo a goal's effect (post, send, delete): never followed.
+
+    (1) the last step of a goal policy on that screen that completes the goal or
+    has a terminal screen; (2) any non back/home/launch_app edge into a goal
+    terminal screen; (3) a tap/long_press after a type_text in a goal recipe there
+    (a form submit). Policies count active or not.
+    """
+    sigs = step_signatures(edge.step)
+    if any((edge.from_screen, sig) in fx.final for sig in sigs):
+        return True
+    if edge.to_screen in fx.terminals and edge.step.type not in SAFE_INTO_TERMINAL:
+        return True
+    return edge.step.type in NEEDS_TARGET and any(
+        (edge.from_screen, sig) in fx.submits for sig in sigs
+    )
 
 
 def shortest_path(edges: list[Edge], start: int, goal: int) -> list[Edge] | None:
@@ -147,7 +167,9 @@ class NavigationRun:
         self._store = store
         self._steps = 0
         self._last_row: int | None = None
-        self._last_edge: Edge | None = None
+        self._last_edge: Edge | None = None  # for report(); reset there
+        # last served edge and the screen identity/state it was served on
+        self._served: tuple[Edge, str, str] | None = None
         self._dropped: set[EdgeKey] = set()  # unresolvable/failed in this navigation
         self._ident: str | None = None
         self._state: str | None = None
@@ -159,15 +181,22 @@ class NavigationRun:
     def next_step(self, obs: Observation) -> Action:
         self._check_open()
         ctx = observe(obs, self._store, self._config)
+        reached = (
+            isinstance(ctx, ObsContext)
+            and ctx.screen is not None
+            and ctx.screen.id == self._target.id
+        )
+        if reached:  # even on the last allowed step
+            assert isinstance(ctx, ObsContext) and ctx.screen is not None
+            return self._terminal("done", f"reached {ctx.screen.name}", ctx)
         if self._steps >= self._config.max_steps:
             current = ctx if isinstance(ctx, ObsContext) else None
             return self._terminal("failed", "max_steps", current)
         if isinstance(ctx, str):  # invalid dump or loading
             return self._emit(Action(type="wait", source="atlas", reason=ctx))
+        self._drop_ineffective(ctx)
         self._track(ctx)
         screen = ctx.screen
-        if screen is not None and screen.id == self._target.id:
-            return self._terminal("done", f"reached {screen.name}", ctx)
         if screen is None:
             return self._terminal("failed", "unknown screen: no AI in navigation", ctx)
         if self._streak >= self._config.loop_threshold:
@@ -201,6 +230,12 @@ class NavigationRun:
 
     # ---- planning --------------------------------------------------------------------
 
+    def _drop_ineffective(self, ctx: ObsContext) -> None:
+        """An edge that left the same screen identity and state did nothing here."""
+        served, self._served = self._served, None
+        if served is not None and (ctx.ident, ctx.state) == served[1:]:
+            self._dropped.add(served[0].key)
+
     def _track(self, ctx: ObsContext) -> None:
         """Loop streak (same screen and local state) and obstacle recipe cursor."""
         if ctx.ident == self._ident and ctx.state == self._state:
@@ -216,14 +251,24 @@ class NavigationRun:
         current screen's app when it differs)."""
         names: dict[int, str] = {}
         transitions: list[dict[str, Any]] = []
+        final: set[tuple[int, str]] = set()
+        submits: set[tuple[int, str]] = set()
+        terminals: set[int] = set()
         for package in dict.fromkeys((self._target.package, screen.package)):
             screens, trans = self._store.app_graph(package)
             names.update((s.id, s.name) for s in screens)
             transitions.extend(trans)
+            fx = self._store.goal_side_effect_steps(package)
+            final |= fx.final
+            submits |= fx.submits
+            terminals |= fx.terminals
+        effects = SideEffectSteps(
+            frozenset(final), frozenset(submits), frozenset(terminals)
+        )
         edges = [
             e
             for e in edges_from(transitions, self._variables)
-            if e.key not in self._dropped
+            if e.key not in self._dropped and not side_effect(e, effects)
         ]
         return names, edges
 
@@ -245,6 +290,7 @@ class NavigationRun:
                 action = self._serve(ctx, edge.step, target, reason)
                 if action is not None:
                     self._last_edge = edge
+                    self._served = (edge, ctx.ident, ctx.state)
                     return action
             self._dropped.add(edge.key)
             edges = [e for e in edges if e.key != edge.key]

@@ -1,5 +1,7 @@
 """Recipe step model (learned, variable-templated actions)."""
 
+import hashlib
+import json
 from typing import Literal
 
 from pydantic import BaseModel
@@ -17,3 +19,23 @@ class RecipeStep(BaseModel):
     file_var: str | None = None
     missing: MissingVariable | None = None
     field_role: str | None = None
+
+
+def step_signatures(step: RecipeStep) -> set[str]:
+    """Stable identity of a step for matching an edge against a recipe: action type
+    plus one hash per selector (a merged recipe keeps the old selectors, so sharing
+    one is enough). Without selectors: type plus coordinates/direction/package."""
+    if step.selectors:
+        return {
+            f"{step.type}|"
+            + hashlib.sha256(
+                json.dumps(
+                    sel.model_dump(mode="json"), sort_keys=True, ensure_ascii=False
+                ).encode()
+            ).hexdigest()
+            for sel in step.selectors
+        }
+    rest = json.dumps(
+        [step.rel_point, step.direction, step.package], ensure_ascii=False
+    )
+    return {f"{step.type}|{rest}"}

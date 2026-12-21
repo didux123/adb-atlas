@@ -39,7 +39,7 @@ from adb_atlas.knowledge.models import (
     Transition,
     utcnow,
 )
-from adb_atlas.recipe import RecipeStep
+from adb_atlas.recipe import RecipeStep, step_signatures
 from adb_atlas.screen.fingerprint import Fingerprint, similarity
 
 CHANNEL = "atlas_events"
@@ -54,6 +54,15 @@ class ScreenRecord:
     name: str
     description: str
     is_obstacle: bool
+
+
+@dataclass(frozen=True)
+class SideEffectSteps:
+    """Goal steps graph navigation must never replay (read from goal policies)."""
+
+    final: frozenset[tuple[int, str]] = frozenset()  # (screen, step signature)
+    submits: frozenset[tuple[int, str]] = frozenset()  # tap after a type_text
+    terminals: frozenset[int] = frozenset()  # screens proving a goal reached
 
 
 @dataclass(frozen=True)
@@ -665,6 +674,43 @@ class AtlasStore:
                     for t in transitions
                 ],
             )
+
+    def goal_side_effect_steps(self, package: str) -> SideEffectSteps:
+        """Read-only: steps of goal policies (active or not) on the app's screens
+        that complete a goal or submit a form, and every goal terminal screen."""
+        final: set[tuple[int, str]] = set()
+        submits: set[tuple[int, str]] = set()
+        terminals: set[int] = set()
+        with self._sessions() as session:
+            rows = session.scalars(
+                select(Policy)
+                .join(Screen, Screen.id == Policy.screen_id)
+                .where(Policy.scope == "goal", Screen.package == package)
+            )
+            for row in rows:
+                if row.terminal_screen_id is not None:
+                    terminals.add(row.terminal_screen_id)
+                try:
+                    steps = [RecipeStep.model_validate(s) for s in row.recipe]
+                except ValueError:
+                    continue
+                if not steps:
+                    continue
+                if row.completes_goal or row.terminal_screen_id is not None:
+                    final.update(
+                        (row.screen_id, sig) for sig in step_signatures(steps[-1])
+                    )
+                typed = False
+                for step in steps:
+                    if step.type == "type_text":
+                        typed = True
+                    elif typed and step.type in ("tap", "long_press"):
+                        submits.update(
+                            (row.screen_id, sig) for sig in step_signatures(step)
+                        )
+        return SideEffectSteps(
+            frozenset(final), frozenset(submits), frozenset(terminals)
+        )
 
     def screen_detail(self, screen_id: int) -> dict[str, Any]:
         with self._sessions() as session:

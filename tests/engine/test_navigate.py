@@ -215,16 +215,147 @@ def test_navigate_unresolvable_only_edge_fails(store, abc):
 
 
 def test_navigate_stuck_fails(store, abc):
+    # each ineffective edge is dropped, but the screen never changes
     store.record_transition(abc["A"], abc["C"], "g", tap_on("A", "start_chat_fab"))
+    store.record_transition(abc["A"], abc["C"], "g", tap_on("A", "search_box"))
+    store.record_transition(abc["A"], abc["C"], "g", BACK)
     atlas, nav = nav_atlas(store, loop_threshold=3)
     nr = atlas.navigate("d", abc["C"])
     assert nr.next_step(o("A")).type == "tap"
     nr.report(Outcome(ok=True))
-    assert nr.next_step(o("A")).type == "tap"
+    assert nr.next_step(o("A")).type in ("tap", "back")
     nr.report(Outcome(ok=True))
     a = nr.next_step(o("A"))
     assert a.type == "failed" and a.reason == "navigation stuck"
     assert nav.requests == []
+
+
+def test_ineffective_edge_dropped_alternative_used(store, abc):
+    for _ in range(2):  # preferred: most frequent
+        store.record_transition(abc["A"], abc["C"], "g", tap_on("A", "search_box"))
+    store.record_transition(abc["A"], abc["B"], "g", tap_on("A", "start_chat_fab"))
+    store.record_transition(abc["B"], abc["C"], "g", BACK)
+    atlas, nav = nav_atlas(store, loop_threshold=3)
+    nr = atlas.navigate("d", abc["C"])
+    a = nr.next_step(o("A"))
+    assert a.target.selector.resource_id.endswith("search_box")
+    nr.report(Outcome(ok=True))
+    b = nr.next_step(o("A"))  # nothing changed: that edge is dropped
+    assert b.type == "tap" and b.target.selector.resource_id.endswith("start_chat_fab")
+    nr.report(Outcome(ok=True))
+    assert nr.next_step(o("B")).type == "back"
+    nr.report(Outcome(ok=True))
+    assert nr.next_step(o("C")).type == "done"
+    assert nav.requests == []
+
+
+def test_target_reached_on_last_allowed_step(store, abc):
+    store.record_transition(abc["A"], abc["C"], "g", BACK)
+    atlas, nav = nav_atlas(store, max_steps=1)
+    nr = atlas.navigate("d", abc["C"])
+    assert nr.next_step(o("A")).type == "back"
+    nr.report(Outcome(ok=True))
+    assert nr.next_step(o("C")).type == "done" and nr.status == "done"
+    assert nav.requests == []
+
+
+# ---- side-effecting goal edges are never followed ---------------------------------
+
+
+def _post_goal(store, ids, *, completes=True, terminal=True, typed=True):
+    """Goal on B (compose): [type message,] tap send → C (posted)."""
+    send = tap_on("B", "send_message_button_icon")
+    recipe = [send]
+    if typed:
+        typing = RecipeStep(
+            type="type_text",
+            selectors=tap_on("B", "compose_message_text").selectors,
+            text_template="{message}",
+        )
+        recipe = [typing, send]
+    policy = store.save_policy(
+        scope="goal",
+        goal="Poster {message}",
+        screen_id=ids["B"],
+        recipe=recipe,
+        completes_goal=completes,
+    )
+    if terminal:
+        store.set_terminal_screen(policy.id, ids["C"])
+    store.record_transition(
+        ids["A"], ids["B"], "Poster {message}", tap_on("A", "start_chat_fab")
+    )
+    store.record_transition(ids["B"], ids["C"], "Poster {message}", send)
+    store.record_transition(ids["C"], ids["A"], "other", BACK)
+    return policy
+
+
+def test_navigate_never_replays_goal_final_tap(store, abc):
+    _post_goal(store, abc)
+    atlas, nav = nav_atlas(store)
+    nr = atlas.navigate("d", abc["A"])
+    a = nr.next_step(o("B"))  # post failed on compose, caller goes home
+    assert a.type == "failed" and a.reason == "no known path from Screen B to Screen A"
+    assert nav.requests == []
+
+
+def test_navigate_uses_back_edge_instead_of_goal_tap(store, abc):
+    _post_goal(store, abc)
+    store.record_transition(abc["B"], abc["A"], "other", BACK)
+    atlas, nav = nav_atlas(store)
+    nr = atlas.navigate("d", abc["A"])
+    assert nr.next_step(o("B")).type == "back"
+    nr.report(Outcome(ok=True))
+    assert nr.next_step(o("A")).type == "done"
+    assert nav.requests == []
+
+
+def test_rule1_applies_to_inactive_policy(store, abc):
+    from sqlalchemy import update
+
+    policy = _post_goal(store, abc, terminal=False, typed=False)  # rule 1 only
+    with store.engine.begin() as conn:
+        conn.execute(update(Policy).where(Policy.id == policy.id).values(active=False))
+    atlas, nav = nav_atlas(store)
+    a = atlas.navigate("d", abc["A"]).next_step(o("B"))
+    assert a.type == "failed" and "no known path" in a.reason
+    assert nav.requests == []
+
+
+def test_rule2_edge_into_terminal_excluded_but_back_allowed(store, abc):
+    # goal on D whose terminal is C; edges B → C are not that recipe's steps
+    policy = store.save_policy(
+        scope="goal", goal="g2", screen_id=abc["D"], recipe=[BACK]
+    )
+    store.set_terminal_screen(policy.id, abc["C"])
+    store.record_transition(
+        abc["B"], abc["C"], "x", tap_on("B", "send_message_button_icon")
+    )
+    store.record_transition(abc["C"], abc["A"], "x", BACK)
+    atlas, nav = nav_atlas(store)
+    a = atlas.navigate("d", abc["A"]).next_step(o("B"))
+    assert a.type == "failed" and "no known path" in a.reason
+    store.record_transition(abc["B"], abc["C"], "x", BACK)
+    nr = atlas.navigate("d", abc["A"])
+    assert nr.next_step(o("B")).type == "back"
+    assert nav.requests == []
+
+
+def test_rule3_form_submit_excluded(store, abc):
+    _post_goal(store, abc, completes=False, terminal=False)  # rule 3 only
+    atlas, nav = nav_atlas(store)
+    a = atlas.navigate("d", abc["A"]).next_step(o("B"))
+    assert a.type == "failed" and "no known path" in a.reason
+    assert nav.requests == []
+
+
+def test_goal_side_effect_steps_is_read_only(store, abc):
+    _post_goal(store, abc)
+    before = counts(store)
+    fx = store.goal_side_effect_steps(PKG)
+    assert abc["C"] in fx.terminals and fx.final and fx.submits
+    assert store.goal_side_effect_steps("com.none").terminals == frozenset()
+    assert counts(store) == before
 
 
 def test_navigate_max_steps_fails(store, abc):
