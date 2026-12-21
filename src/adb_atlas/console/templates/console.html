@@ -1,0 +1,73 @@
+<!doctype html>
+<html lang="fr">
+<head>
+<meta charset="utf-8">
+<title>ADB Atlas · console</title>
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="csrf-token" content="{{ csrf_token }}">
+<meta name="atlas-web" content="{{ web_url }}">
+<link rel="stylesheet" href="/static/console.css">
+</head>
+<body>
+<header>
+  <b>ADB Atlas · console temporaire</b>
+  <span class="muted">appareil <code>{{ device }}</code></span>
+  <span id="status" class="badge">aucun run</span>
+  <a id="web-link" hidden target="_blank" rel="noopener noreferrer">voir le run dans atlas web</a>
+</header>
+<main>
+<section>
+  <h2>Nouveau run</h2>
+  <form id="start-form" autocomplete="off">
+    <label>But <textarea id="goal" rows="2" required placeholder="Envoyer {message} à {contact}"></textarea></label>
+    <label>App (optionnel, lancée à froid) <input id="app" placeholder="com.whatsapp"></label>
+    <label>Variables d'entité (optionnel, séparées par des virgules) <input id="entity" placeholder="contact"></label>
+    <fieldset>
+      <legend>Variables</legend>
+      <div id="var-rows"></div>
+      <button type="button" id="add-var">+ variable</button>
+    </fieldset>
+    <div class="actions">
+      <button type="submit" id="start">Démarrer</button>
+      <button type="button" id="stop">Arrêter</button>
+    </div>
+    <p id="start-error" class="error" role="alert"></p>
+  </form>
+</section>
+<section id="need" hidden>
+  <h2>Variable demandée</h2>
+  <form id="need-form" autocomplete="off">
+    <p><b id="need-name"></b> <span class="muted" id="need-kind"></span></p>
+    <p id="need-desc"></p>
+    <div id="need-input"></div>
+    <label class="inline"><input type="checkbox" id="need-secret"> secrète</label>
+    <div class="actions">
+      <button type="submit">Fournir</button>
+      <button type="button" id="abort">Abandonner</button>
+    </div>
+    <p id="need-error" class="error" role="alert"></p>
+  </form>
+</section>
+<section>
+  <h2>Variables du run <span class="muted">(masquées)</span></h2>
+  <ul id="variables"></ul>
+  <h2>Journal</h2>
+  <table>
+    <thead><tr><th>#</th><th>Source</th><th>Détail</th><th>État</th></tr></thead>
+    <tbody id="timeline"></tbody>
+  </table>
+  <h3>Sortie</h3>
+  <pre id="log"></pre>
+</section>
+</main>
+<template id="var-row">
+  <div class="var-row">
+    <input class="var-name" placeholder="nom" aria-label="nom">
+    <input class="var-value" placeholder="valeur" aria-label="valeur">
+    <label class="inline"><input type="checkbox" class="var-secret"> secrète</label>
+    <button type="button" class="var-remove" aria-label="supprimer">×</button>
+  </div>
+</template>
+<script src="/static/console.js"></script>
+</body>
+</html>

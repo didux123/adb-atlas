@@ -371,6 +371,7 @@ uv run atlas record-fixture --device SERIAL --name conversation_list
 
 uv run atlas db upgrade     # migrations
 uv run atlas web            # page web en direct
+uv run atlas console --device SERIAL   # console temporaire (voir plus bas)
 ```
 
 Options utiles de `run` : `--max-steps N`, `--verbose` (affiche les messages d'erreur et une ligne par appel IA : résultat, durée, indice ; secrets masqués), `--app PACKAGE` (lance l'app avant, **à froid** : arrêt forcé puis lancement, pour que l'apprentissage parte de son vrai écran principal ; la ligne affichée est `launch_app PACKAGE (cold)`). `run` et `navigate` envoient la fiche du téléphone avec la première observation, et répondent aux `query` de l'IA. Avec `--ask`, une variable manquante est demandée dans le terminal (secret jamais affiché), puis l'exécution continue ; sans `--ask` (ou sans réponse), elle s'arrête avec le code 2. Codes de sortie : 0 réussi, 1 échec, 2 variable manquante, 130 Ctrl-C. Une erreur inattendue (exception du pilote, du téléphone…) termine l'exécution en `failed` (code 1) ; seuls la variable manquante et Ctrl-C la terminent en `aborted`.
@@ -387,6 +388,17 @@ Vue en direct, en lecture seule : arbre des apps, écrans, recettes, exécutions
 **Journal des appels IA.** La page d'une exécution (`/runs/<id>`) montre, intercalés avec les étapes, chaque appel à l'IA : modèle, durée, indice envoyé (boucle, échec d'exécution…), résultat (`ok`, `invalid` = réponse inutilisable donc redemandée, `error` = l'IA n'a pas répondu), la requête résumée (but, variables, historique, éléments de l'écran dans un bloc dépliable), chaque réponse brute de l'IA avec ses erreurs, et la recette finale, avec l'écran « propre à » déclaré par l'IA (`screen_instance` : modèle et numéro d'élément). Elle se met à jour en direct. Les valeurs `Secret` sont remplacées par `***` partout avant stockage (y compris si l'IA les répète, et sous leur forme échappée JSON) : journal IA, raison des étapes (y compris erreur de l'IA et motif d'impossibilité), erreur d'exécution, nom et description des écrans. L'écriture du journal est « au mieux » : un échec d'écriture est signalé dans les logs et ne change jamais le déroulement de l'exécution ; la capture n'est jamais stockée dans ce journal (seulement « capture : oui/non »). Les réponses brutes sont tronquées à 20 ko, les erreurs à 2 ko. La liste des exécutions affiche le nombre d'appels IA de chacune.
 
 **Écoute sur 127.0.0.1 par défaut.** Il n'y a pas d'authentification : n'exposez pas la page (`--host 0.0.0.0` affiche un avertissement). Les captures stockées en base peuvent contenir des **données personnelles** (messages, contacts…).
+
+## Console temporaire
+
+```bash
+uv run atlas console --device SERIAL                  # http://127.0.0.1:8766
+uv run atlas console --device SERIAL --port 8766 --web-url http://127.0.0.1:8765
+```
+
+Petite page pour lancer un but sans ligne de commande : but (avec `{variables}`), app à lancer à froid (optionnel, comme `--app`), variables d'entité (optionnel), et des lignes de variables nom/valeur avec une case « secrète » (la valeur devient un `Secret`, masquée partout). **Démarrer** lance l'exécution en arrière-plan (une seule à la fois : un second démarrage renvoie 409) ; **Arrêter** la termine en `aborted`. Quand Atlas demande une variable (`need_variable`), l'exécution se met en pause et la page affiche un formulaire : nom, type, description, liste déroulante pour un `choice`, champ masqué pour un secret. **Fournir** reprend l'exécution ; **Abandonner** la termine en `aborted`. Le journal (étapes, appels IA, sortie sans détail d'erreur ; « stopped by user » après un arrêt) se met à jour chaque seconde, avec un lien vers la page de l'exécution dans `atlas web` (`--web-url`).
+
+Il faut `ATLAS_DB_URL` (et `ATLAS_MODEL`) ; une base SQLite en mémoire (`:memory:`) est refusée. Atlas et le téléphone ne sont contactés qu'au premier démarrage ; arrêter le serveur (Ctrl-C) termine l'exécution en cours en `aborted`. La page est séparée de `atlas web`, qui reste en lecture seule. Sécurité : écoute sur 127.0.0.1 par défaut (autre adresse = avertissement) ; chaque requête doit viser l'hôte et le port d'écoute (en-tête Host), chaque POST doit porter le jeton CSRF de la page et une origine identique ; les valeurs secrètes ne sont jamais renvoyées à la page ni écrites dans les logs ou la base (seules les variables masquées sont affichées). Outil temporaire : pas d'authentification, à n'utiliser que sur sa propre machine.
 
 ## Limites connues
 
