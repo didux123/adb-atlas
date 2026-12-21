@@ -23,14 +23,19 @@ def render(template: str, variables: Mapping[str, VariableValue]) -> str:
 
 
 def _text_vars(variables: Mapping[str, VariableValue]) -> dict[str, str]:
-    return {
-        n: v for n, v in variables.items() if isinstance(v, str) and len(v) >= _MIN_LEN
-    }
+    """Text and Secret values (File ignored) long enough to be templatized."""
+    out: dict[str, str] = {}
+    for n, v in variables.items():
+        raw = v.reveal() if isinstance(v, Secret) else v
+        if isinstance(raw, str) and len(raw) >= _MIN_LEN:
+            out[n] = raw
+    return out
 
 
 def _pattern(values: list[str]) -> re.Pattern[str]:
     alts = "|".join(re.escape(v) for v in sorted(values, key=len, reverse=True))
-    return re.compile(rf"(?<!\w)(?:{alts})(?!\w)", re.IGNORECASE)
+    # Existing {placeholders} come first so they are matched and left untouched.
+    return re.compile(rf"\{{\w+\}}|(?<!\w)(?:{alts})(?!\w)", re.IGNORECASE)
 
 
 def templatize(text: str, variables: Mapping[str, VariableValue]) -> str:
@@ -41,7 +46,14 @@ def templatize(text: str, variables: Mapping[str, VariableValue]) -> str:
     for name, value in tv.items():
         by_value.setdefault(value.casefold(), name)
     pattern = _pattern(list(tv.values()))
-    return pattern.sub(lambda m: "{" + by_value[m.group(0).casefold()] + "}", text)
+
+    def sub(m: re.Match[str]) -> str:
+        token = m.group(0)
+        if _PLACEHOLDER.fullmatch(token):
+            return token
+        return "{" + by_value[token.casefold()] + "}"
+
+    return pattern.sub(sub, text)
 
 
 def literal_leaks(template: str, variables: Mapping[str, VariableValue]) -> list[str]:
