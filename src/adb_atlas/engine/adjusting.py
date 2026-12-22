@@ -13,7 +13,9 @@ A value read right after a swipe may still move, and setting one control may
 change another (a day clamped to its month): consecutive adjusts that served any
 action are followed by one `wait`, then all read again from the first one, and
 set again if needed (AdjustRun, MAX_PASSES). One that cannot reach its target is
-put off once when others follow (day 31 while the month is February).
+put off once when others follow (day 31 while the month is February). Those done
+or put off are kept for the screen visit (KeptAdjust): a recipe that replaces this
+one starts with them.
 
 Every failure (value unchanged both ways, oscillation, too many actions, value
 unreadable, no display) is handed back to the AI with a hint, the recipe's policy
@@ -37,9 +39,11 @@ from adb_atlas.adjust import (
     TextStepper,
     centred_bounds,
     date_part,
+    display_shown,
     fine_size,
     has_word,
     node_text,
+    normalize,
     read_number,
     value_node,
 )
@@ -74,6 +78,17 @@ def display_hint(spec: AdjustSpec) -> str:
     return f"adjust display for {spec.target_template} part {spec.part}"
 
 
+def part_name(spec: AdjustSpec) -> str:
+    return "value" if spec.part == "whole" else spec.part
+
+
+def target_name(spec: AdjustSpec, target: int | None) -> str:
+    """The target in words, for the AI: "month 11"."""
+    if target is not None:
+        return f"{part_name(spec)} {target}"
+    return f"the {part_name(spec)} of {spec.target_template}"
+
+
 @dataclass
 class AdjustState:
     """The adjust step being served: which one, and its decider."""
@@ -85,7 +100,16 @@ class AdjustState:
     decider: Revealer | NumericCalibrator | TextStepper
     label: str  # e.g. "year 2008→1997" (never a Secret: refused before)
     last_text: str
+    target: int | None = None
     row: int | None = None  # run_step row of the last action served
+
+
+@dataclass
+class KeptAdjust:
+    """An adjust done or put off since the last other step on this screen."""
+
+    step: RecipeStep
+    put_off: bool
 
 
 class Adjusting:
@@ -107,6 +131,12 @@ class Adjusting:
     _adjust_idle: int
     # display of a text adjust (screen, template, part) → value, this run only
     _displays: dict[tuple[int, str, str], str | None]
+    # keys whose display was reached by moving the control, or checked
+    _display_ok: set[tuple[int, str, str]]
+    # (screen, part, normalized display) → target number it was accepted for
+    _display_of: dict[tuple[int, str, str], int]
+    _kept: dict[tuple[str, str], KeptAdjust]  # by (template, part)
+    _kept_screen: int | None
 
     if TYPE_CHECKING:
 
@@ -184,6 +214,7 @@ class Adjusting:
             not buttons and control is None
         ):
             self._adjust, self._adjust_idle = None, self._adjust_idle + 1
+            self._kept.pop((spec.target_template, spec.part), None)
             return self._repair(ctx)  # "selector not found", as for any step
         if shown is not None and shown.password:
             return self._adjust_failed(
@@ -249,7 +280,8 @@ class Adjusting:
         buttons = spec.inc is not None and spec.dec is not None
         fine = not buttons and control is not None
         gear = FineGear(fine_size(control, spec.orientation)) if fine else FineGear()
-        name = "value" if spec.part == "whole" else spec.part
+        name = part_name(spec)
+        key = (recipe.screen_id, spec.target_template, spec.part)
         target = date_part(rendered, spec.part)
         current = read_number(text, spec.part)
         if target is None and (
@@ -282,7 +314,10 @@ class Adjusting:
         worded = text and (
             target is None
             or (spec.part == "month" and has_word(text))
-            or (spec.part == "whole" and moves and spec.display)
+            or (
+                spec.part == "whole"
+                and (self._displays.get(key) or (moves and spec.display))
+            )
         )
         if not worded:
             if moves:
@@ -291,7 +326,7 @@ class Adjusting:
             return AdjustState(
                 recipe, recipe.pos, step, "reveal", Revealer(), f"{name} ?→{goal}", text
             )
-        display = self._adjust_display(ctx, recipe, spec)
+        display = self._adjust_display(ctx, key, spec, text, target)
         if display is None:
             return Failure(f"adjust failed: no display for {display_hint(spec)}")
         stepper = TextStepper(
@@ -301,7 +336,14 @@ class Adjusting:
             actions=moves,
         )
         return AdjustState(
-            recipe, recipe.pos, step, "text", stepper, f"{name} {text}→{display}", text
+            recipe,
+            recipe.pos,
+            step,
+            "text",
+            stepper,
+            f"{name} {text}→{display}",
+            text,
+            target,
         )
 
     def _adjust_move(
@@ -383,6 +425,14 @@ class Adjusting:
         """The value is reached: on to the next adjust, or the end of the run."""
         self._adjust = None
         count = state.decider.actions
+        spec = state.step.adjust
+        if isinstance(state.decider, TextStepper) and spec is not None:
+            key = (recipe.screen_id, spec.target_template, spec.part)
+            self._display_ok.add(key)  # read again later: never checked twice
+            if state.target is not None:
+                shown = normalize(state.decider.display)
+                self._display_of[(recipe.screen_id, spec.part, shown)] = state.target
+        self._keep(recipe, state.step, put_off=False)
         if count or not recipe.adjusts.passes:  # silent when only read again
             self._note(ctx, state.step, f"{state.label} reached in {count} actions")
         return self._next_adjust(ctx, recipe, fresh)
@@ -399,7 +449,10 @@ class Adjusting:
         self._adjust = None
         recipe.adjusts.deferred.add(recipe.pos)
         recipe.adjusts.retry = True
-        self._note(ctx, step, f"put off ({failure.reason})")
+        self._keep(recipe, step, put_off=True)
+        assert step.adjust is not None
+        name = part_name(step.adjust)
+        self._note(ctx, step, f"{name}: put off, not set ({failure.reason})")
         return self._next_adjust(ctx, recipe, fresh)
 
     def _next_adjust(
@@ -423,6 +476,7 @@ class Adjusting:
                     recipe,
                     step,
                     "adjust failed: the values do not hold once they are set",
+                    keep=True,
                 )
             run.passes += 1
             run.moves, run.retry = 0, False
@@ -447,10 +501,27 @@ class Adjusting:
         return self._decide(ctx, None)  # recipe end: extend, verify goal...
 
     def _adjust_failed(
-        self, ctx: ObsContext, recipe: Recipe, step: RecipeStep, reason: str
+        self,
+        ctx: ObsContext,
+        recipe: Recipe,
+        step: RecipeStep,
+        reason: str,
+        *,
+        keep: bool = False,
     ) -> Action:
         """Hand back to the AI with the reason as hint; the policy fails as for
         any recipe step that did not work (never replayed here in this run)."""
+        spec = step.adjust
+        assert spec is not None
+        key = (recipe.screen_id, spec.target_template, spec.part)
+        self._displays.pop(key, None)  # maybe the display was wrong: asked again
+        self._display_ok.discard(key)
+        if not keep:  # the AI decides again on this one
+            self._kept.pop((spec.target_template, spec.part), None)
+        reason = f"{reason} ({part_name(spec)} of {spec.target_template})"
+        for kept in self._kept.values():
+            if kept.put_off and kept.step.adjust is not None:
+                reason += f"; {part_name(kept.step.adjust)}: put off, not set"
         reason = self._redact(reason)
         self._adjust = None
         self._adjust_idle += 1
@@ -470,35 +541,92 @@ class Adjusting:
         self._history.append(self._redact(note))
         self._history = self._history[-10:]
 
+    # ---- adjusts kept for the screen visit ---------------------------------------------
+
+    def _keep(self, recipe: Recipe, step: RecipeStep, *, put_off: bool) -> None:
+        assert step.adjust is not None
+        if self._kept_screen != recipe.screen_id:
+            self._kept.clear()
+            self._kept_screen = recipe.screen_id
+        key = (step.adjust.target_template, step.adjust.part)
+        self._kept[key] = KeptAdjust(step, put_off)
+
+    def _kept_adjusts(
+        self, screen_id: int, steps: list[RecipeStep]
+    ) -> list[RecipeStep]:
+        """The kept adjusts a recipe starting on this screen does not repeat."""
+        if self._kept_screen != screen_id:
+            self._kept.clear()
+        given = {(s.adjust.target_template, s.adjust.part) for s in steps if s.adjust}
+        return [kept.step for key, kept in self._kept.items() if key not in given]
+
     # ---- display (text values) ---------------------------------------------------------
 
     def _adjust_display(
-        self, ctx: ObsContext, recipe: Recipe, spec: AdjustSpec
+        self,
+        ctx: ObsContext,
+        key: tuple[int, str, str],
+        spec: AdjustSpec,
+        text: str,
+        target: int | None,
     ) -> str | None:
         """How the target appears on this control, for this run: given with the
-        AI's answer (never stored), else asked once per run and adjust step."""
-        key = (recipe.screen_id, spec.target_template, spec.part)
-        if spec.display:
-            self._displays[key] = spec.display
-        if key not in self._displays:
-            self._displays[key] = self._ask_display(ctx, spec)
-        return self._displays[key]
+        AI's answer (never stored), else asked once per run and adjust step.
 
-    def _forget_displays(self, names: set[str]) -> None:
-        """The value of these variables changes: how it was shown is stale."""
+        One that matches what is shown before the control was moved to it may just
+        be copied from the screen, and one already accepted for another number is
+        contradictory: checked by one more AI call."""
+        if spec.display:  # used once: a checked or corrected one replaces it
+            self._displays[key], spec.display = spec.display, None
+            self._display_ok.discard(key)
+        name, label = target_name(spec, target), self._redact(text)
+        if key not in self._displays:
+            hint = (
+                f'{display_hint(spec)}: the control shows "{label}" now; give in '
+                f'"display" the wording of the TARGET, {name}, as this control '
+                "would write it, not of the value shown now"
+            )
+            self._displays[key] = self._ask_display(ctx, hint)
+        display = self._displays[key]
+        if display is None or key in self._display_ok:
+            return display
+
+        def contradictory(value: str) -> bool:
+            known = self._display_of.get((key[0], spec.part, normalize(value)))
+            return target is not None and known is not None and known != target
+
+        if display_shown(display, text) or contradictory(display):
+            check = (
+                f"adjust display check for {spec.target_template} part {spec.part}: "
+                f'you gave "{self._redact(display)}" and the control shows "{label}" '
+                f"now: is that {name}? If it is, answer the adjust with the same "
+                f'"display"; if not, with the wording of {name} on this control'
+            )
+            display = self._ask_display(ctx, check)
+            if display is not None and contradictory(display):
+                display = None
+            self._displays[key] = display
+            self._display_ok.add(key)
+        return display
+
+    def _forget_adjusted(self, names: set[str]) -> None:
+        """The value of these variables changes: how it was shown is stale, and
+        the adjusts done with it are no longer done."""
 
         def stale(template: str) -> bool:
             return not names.isdisjoint(placeholders(template))
 
         self._displays = {k: v for k, v in self._displays.items() if not stale(k[1])}
+        self._display_ok = {k for k in self._display_ok if not stale(k[1])}
+        self._kept = {k: v for k, v in self._kept.items() if not stale(k[0])}
         for step in self._recipe.steps if self._recipe is not None else ():
             if step.adjust is not None and stale(step.adjust.target_template):
                 step.adjust.display = None
 
-    def _ask_display(self, ctx: ObsContext, spec: AdjustSpec) -> str | None:
+    def _ask_display(self, ctx: ObsContext, asked: str) -> str | None:
         """One AI call (one retry) whose only use is the adjust's `display`;
         its other actions are ignored (the stored recipe goes on)."""
-        hint = display_hint(spec)
+        hint = asked
         apps = self._apps_for_ai()
         for _ in range(2):
             req = self._request(ctx, hint, apps, None)
@@ -527,5 +655,5 @@ class Adjusting:
             self._log_ai_call(
                 req, resp, "invalid", "no adjust display", step_idx, started
             )
-            hint = serve.join_hints(display_hint(spec), DISPLAY_RETRY)
+            hint = serve.join_hints(asked, DISPLAY_RETRY)
         return None

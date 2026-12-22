@@ -91,9 +91,10 @@ order year, then month, then day: the days available depend on the others), then
 action that validates. When the target is shown as a word (a month name...), alone \
 or inside a longer text, also give "display": that word exactly as it is written in \
 the value_index element (the same abbreviation or full form, the same language, e.g. \
-"Oct"). Hint \
-"adjust display for {{variable}} part P": answer with that adjust action and its \
-"display". A hint starting with "adjust failed" means the control could not be \
+"Oct"), of the TARGET, not of the value shown now, and a form found only once in that \
+text. Hint "adjust display for {{variable}} part P": answer with that adjust action \
+and its "display". Hint "adjust display check": say whether the value shown now is \
+the target, by giving that same "display" if it is, else the target's own. A hint starting with "adjust failed" means the control could not be \
 set that way: look again (another element, buttons instead of the wheel...).
 - For other carousels or lists, give at most 3 swipes in a row, then you will see \
 the result and can continue: one swipe may move by several items. Any swipe after \

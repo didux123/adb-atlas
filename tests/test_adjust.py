@@ -126,6 +126,23 @@ def test_value_node_reads_the_wheel_through_the_control():
     assert value_node(None, wheel).text == "2008"
 
 
+def test_value_node_without_items_or_text():
+    def one(cls, attrs, inner=""):
+        xml = (
+            '<hierarchy><node class="android.widget.FrameLayout" '
+            f'bounds="[0,0][9,9]"><node class="{cls}" bounds="[0,0][9,9]" {attrs}>'
+            f"{inner}</node></node></hierarchy>"
+        )
+        return _find(parse_dump(xml), cls)
+
+    wheel = 'scrollable="true" content-desc="{}"'
+    assert value_node(one("SeekBar", wheel.format("Day picker")), None) is None
+    numbered = one("SeekBar", wheel.format("22"))
+    assert value_node(numbered, None) is numbered
+    label = '<node class="TextView" text="22" bounds="[0,0][9,9]" />'
+    assert value_node(one("LinearLayout", "", label), None).text == "22"
+
+
 # ---- calibration -----------------------------------------------------------------------
 
 

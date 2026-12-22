@@ -147,7 +147,8 @@ def test_value_not_changing_asks_the_ai(atlas_factory, store):
     actions = play(run, driver(device))
     # one trial in each direction, then back to the AI with the hint
     assert device.swipes() == [("swipe", "up", True), ("swipe", "down", True)]
-    assert nav.requests[1].hint == "adjust failed: value did not change"
+    hint = nav.requests[1].hint
+    assert hint == "adjust failed: value did not change (year of {birthday})"
     assert actions[-1].type == "failed"
     with store._sessions() as s:
         policy = s.scalars(select(Policy)).one()
@@ -234,9 +235,8 @@ def test_month_wheel_with_display_not_stored_and_asked_again(atlas_factory, stor
     run2 = atlas_factory(nav2).start_run("d", GOAL, {"birthday": "1997-12-01"})
     actions = play(run2, driver(again))
     assert actions[-1].type == "done"
-    assert [r.hint for r in nav2.requests] == [
-        "adjust display for {birthday} part month"
-    ]
+    (asked,) = [r.hint for r in nav2.requests]
+    assert asked.startswith("adjust display for {birthday} part month")
     assert again.screen == "done"
     assert len(store.ai_calls(run2.id)) == 1  # logged as usual
 
@@ -256,7 +256,8 @@ def test_display_missing_on_replay_hands_back_to_the_ai(atlas_factory, store):
     nav2 = FakeNavigator([no_display, no_display, stop])
     run2 = atlas_factory(nav2).start_run("d", GOAL, {"birthday": "1997-12-01"})
     play(run2, driver(again))
-    assert nav2.requests[0].hint == "adjust display for {birthday} part month"
+    asked = nav2.requests[0].hint
+    assert asked.startswith("adjust display for {birthday} part month")
     assert "adjust display" in nav2.requests[1].hint  # one retry
     assert nav2.requests[2].hint.startswith("adjust failed: no display")
 

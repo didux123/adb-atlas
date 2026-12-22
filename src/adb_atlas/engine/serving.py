@@ -21,6 +21,7 @@ from adb_atlas.recipe import RecipeStep
 
 if TYPE_CHECKING:
     from adb_atlas.atlas import AtlasConfig
+    from adb_atlas.engine.adjusting import KeptAdjust
 
 
 class Serving:
@@ -45,6 +46,7 @@ class Serving:
     _resolvables: dict[str, ResolvableSpec]
     _needs: dict[str, tuple[MissingVariable, str | None]]
     _need_resume: str | None
+    _kept: dict[tuple[str, str], KeptAdjust]
 
     if TYPE_CHECKING:
 
@@ -171,6 +173,8 @@ class Serving:
                 ctx,
             )
         self._emit(action, ctx, policy_id=recipe.policy_id, pos=pos, step=step)
+        if recipe.scope == "goal" and step.type != "need_variable":
+            self._kept.clear()  # the adjusts before it were read again (task 22)
         if step.type == "type_text":
             self._note_typed(ctx, step.text_template)
         assert self._last_row is not None

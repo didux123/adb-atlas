@@ -5,6 +5,7 @@ from __future__ import annotations
 
 from collections.abc import Mapping
 
+from adb_atlas.adjust import node_text, value_node
 from adb_atlas.ai.schema import AiAction
 from adb_atlas.contract import Secret, Selector, VariableValue, printable
 from adb_atlas.engine.state import ObsContext
@@ -14,6 +15,11 @@ from adb_atlas.screen.selector import build_selector, structural_path
 from adb_atlas.templates import placeholders
 
 MAX_DISPLAY_LEN = 100
+NOTHING_SHOWN = (
+    "adjust: the element of value_index shows no text: designate the element that "
+    "displays the value (possibly a separate label, or a text field still showing a "
+    "placeholder)"
+)
 
 
 def node_ref(
@@ -75,6 +81,13 @@ def adjust_error(
     return None
 
 
+def shows_something(value: UiNode | None, control: UiNode | None) -> bool:
+    """The value node has a text to read, or is a text field (maybe still empty
+    or showing its placeholder)."""
+    shown = value_node(value, control)
+    return shown is not None and (shown.editable or bool(node_text(shown)))
+
+
 def adjust_step(
     action: AiAction, ctx: ObsContext, variables: Mapping[str, VariableValue]
 ) -> RecipeStep | str:
@@ -83,6 +96,7 @@ def adjust_step(
     if error is not None:
         return error
     refs: dict[str, NodeRef | None] = {}
+    nodes: dict[str, UiNode] = {}
     for role, index in (
         ("value", action.value_index),
         ("control", action.control_index),
@@ -97,7 +111,10 @@ def adjust_step(
             return "invalid element index"
         if role == "value" and node.password:
             return "adjust: value_index must not be a password field"
+        nodes[role] = node
         refs[role] = node_ref(node, ctx.root, variables, ctx.obs.locale)
+    if not shows_something(nodes.get("value"), nodes.get("control")):
+        return NOTHING_SHOWN
     value = refs["value"]
     assert value is not None  # AiAction requires value_index
     buttons = refs["inc"] is not None and refs["dec"] is not None

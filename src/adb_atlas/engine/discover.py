@@ -114,6 +114,9 @@ class Discovery:
     if TYPE_CHECKING:  # provided by the Queries / Instances mixins and Run
 
         def _redact(self, text: str) -> str: ...
+        def _kept_adjusts(
+            self, screen_id: int, steps: list[RecipeStep]
+        ) -> list[RecipeStep]: ...
         def _accept_generated(self, resp: NavigatorResponse) -> None: ...
         def _masking(self) -> dict[str, VariableValue]: ...
         def _pin_instance(self, recipe: Recipe, ctx: ObsContext) -> None: ...
@@ -341,7 +344,9 @@ class Discovery:
             return out
         resp, steps, nodes = out
         screen = self._known_screen(ctx, resp)
-        self._start_ai_recipe(ctx, screen.id, resp, steps, serve_only=serve_only)
+        nodes = self._start_ai_recipe(
+            ctx, screen.id, resp, steps, nodes, serve_only=serve_only
+        )
         return self._serve(ctx, nodes)
 
     def _start_ai_recipe(
@@ -350,10 +355,14 @@ class Discovery:
         screen_id: int,
         resp: NavigatorResponse,
         steps: list[RecipeStep],
+        fresh: serve.Fresh,
         *,
         serve_only: bool = False,
-    ) -> None:
+    ) -> serve.Fresh:
         """Store the AI's recipe as the screen's policy and start serving it.
+        Returns `fresh` at the positions of the served steps: the adjusts already
+        done or put off on this screen that a goal answer does not repeat come
+        first (task 22: read again before going on, and learned with it).
 
         Persist rule for instance-specific screens (tasks 15/16): the stored
         instance is the union of the existing goal policy's, the answer's and the
@@ -369,6 +378,9 @@ class Discovery:
         existing: PolicyRecord | None = None
         nodes: list[InstanceNode] = []
         if scope == "goal":
+            kept = self._kept_adjusts(screen_id, steps)
+            steps = [*kept, *steps]
+            fresh = {len(kept) + i: f for i, f in fresh.items()}
             self._suspended = None  # another goal recipe starts
             existing = self._store.get_policy(self.goal, screen_id, scope="goal")
             known = existing.instance_nodes if existing is not None else ()
@@ -404,6 +416,7 @@ class Discovery:
         )
         self._pin_instance(self._recipe, ctx)
         self._last_recipe = (policy_id, screen_id)
+        return fresh
 
     def _stored_steps(self, steps: list[RecipeStep]) -> list[RecipeStep]:
         """A recipe as stored: swipes collapsed then capped (at most 3 in a row,
@@ -432,7 +445,9 @@ class Discovery:
             # The failing obstacle loses its proven status; a later first visit
             # learns a fresh dismissal. Likewise an obstacle claim Atlas does
             # not accept as global never rewrites the goal recipe being repaired.
-            self._start_ai_recipe(ctx, screen.id, resp, steps, serve_only=True)
+            fresh = self._start_ai_recipe(
+                ctx, screen.id, resp, steps, fresh, serve_only=True
+            )
             return self._serve(ctx, fresh)
         obstacle = resp.is_obstacle  # accepted as a global dismissal here
         offset = (
@@ -444,7 +459,9 @@ class Discovery:
             # a serve-only recipe stays serve-only (R1: never overwrite the
             # first-visit recipe); an obstacle answer is a separate policy
             serve_only = recipe.serve_only and not obstacle
-            self._start_ai_recipe(ctx, screen.id, resp, steps, serve_only=serve_only)
+            fresh = self._start_ai_recipe(
+                ctx, screen.id, resp, steps, fresh, serve_only=serve_only
+            )
             return self._serve(ctx, fresh)
         recipe.steps = serve.merge_selectors(recipe.steps, steps, offset)
         self._update_ai_recipe(ctx, recipe, resp)
@@ -495,7 +512,7 @@ class Discovery:
         resp, steps, fresh = out
         screen = self._known_screen(ctx, resp)
         if is_dismissal(resp, steps, ctx):
-            self._start_ai_recipe(ctx, screen.id, resp, steps)
+            fresh = self._start_ai_recipe(ctx, screen.id, resp, steps, fresh)
             return self._serve(ctx, fresh)
         offset = len(recipe.steps)
         recipe.steps = [*recipe.steps, *steps]

@@ -11,6 +11,8 @@ Month and day are cyclic, the day is clamped to the month's length. Tapping
   value read right after the swipe is not the final one;
 - `live`: the year moves at every wait, forever;
 - `frozen`: the field keeps its placeholder whatever moves;
+- `stuck`: wheels that do not move;
+- `refusals`: taps on "Continuer" that do nothing;
 - `popup`: a dialog shows after the first wait.
 """
 
@@ -62,6 +64,8 @@ class FakeDatePicker(FakeDevice):
         popup=False,
         password=False,
         hint=HINT,
+        stuck=(),
+        refusals=0,
     ) -> None:
         super().__init__()
         self.year, self.month, self.day = year, month, day
@@ -72,6 +76,8 @@ class FakeDatePicker(FakeDevice):
         self.popup = popup
         self.popup_shown = False
         self.hint = hint
+        self.stuck = set(stuck)
+        self.refusals = refusals
         self.waits = 0
         self.swipes: list[tuple[str, str, float]] = []  # wheel, finger, length
         self.submitted: tuple[int, int, int] | None = None
@@ -136,7 +142,7 @@ class FakeDatePicker(FakeDevice):
         length = abs(y2 - y1) / (WHEELS[part][3] - WHEELS[part][1])
         sign = 1 if y2 < y1 else -1
         self.swipes.append((part, "up" if sign > 0 else "down", round(length, 2)))
-        rows = self.rows(length)
+        rows = 0 if part in self.stuck else self.rows(length)
         if rows:
             self.touched = True
             self._move(part, sign * rows)
@@ -148,6 +154,8 @@ class FakeDatePicker(FakeDevice):
         if self.popup_shown:
             if CLOSE[1] <= y <= CLOSE[3]:
                 self.popup_shown = False
+        elif y >= SUBMIT[1] and self.refusals:
+            self.refusals -= 1
         elif y >= SUBMIT[1]:
             self.submitted = self.date
 

@@ -196,7 +196,8 @@ def is_descendant(node: UiNode, ancestor: UiNode) -> bool:
 
 def value_node(value: UiNode | None, control: UiNode | None) -> UiNode | None:
     """The node whose text is the current value. A scrollable wheel (the value
-    node itself, or the swiped control holding it) shows its centre item."""
+    node itself, or the swiped control holding it) shows its centre item, or its
+    own text when it has none; so does any node without a text of its own."""
     wheel = None
     if value is not None and value.scrollable:
         wheel = value
@@ -207,7 +208,12 @@ def value_node(value: UiNode | None, control: UiNode | None) -> UiNode | None:
     ):
         wheel = control
     if wheel is not None:
-        return wheel_item(wheel)
+        item = wheel_item(wheel)
+        # a description is a value only with a number ("22", not "Day picker")
+        own = wheel.text or any(ch.isdigit() for ch in wheel.content_desc)
+        return item or (wheel if own else None)
+    if value is not None and not node_text(value):
+        return wheel_item(value) or value
     return value
 
 

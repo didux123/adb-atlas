@@ -12,6 +12,7 @@ from sqlalchemy import select
 
 from adb_atlas import Secret
 from adb_atlas.ai.schema import AiAction
+from adb_atlas.contract import Outcome
 from adb_atlas.knowledge.models import Policy
 from adb_atlas.screen.parse import iter_nodes, parse_dump
 from adb_atlas.testing import FakeNavigator
@@ -98,9 +99,8 @@ def test_replay_asks_only_for_the_month_name(atlas_factory, store):
     run2 = start(atlas_factory, nav, "2001-08-31")
     assert play(run2, again.driver(), 150)[-1].type == "done"
     assert again.submitted == (2001, 8, 31)
-    assert [r.hint for r in nav.requests] == [
-        "adjust display for {birthday} part month"
-    ]
+    (asked,) = [r.hint for r in nav.requests]
+    assert asked.startswith("adjust display for {birthday} part month")
     # the AI sees the month as written in the field, not the placeholder
     assert any("December 22, 2001" in e for e in nav.requests[0].elements)
 
@@ -135,7 +135,7 @@ def test_display_written_otherwise_is_not_found(atlas_factory, store):
     nav = FakeNavigator([page(device, adjust(device, "month", display="Mar")), stop()])
     run = start(atlas_factory, nav, "15/03/1997")
     play(run, device.driver())
-    assert nav.requests[1].hint == "adjust failed: 'Mar' not found"
+    assert nav.requests[1].hint.startswith("adjust failed: 'Mar' not found")
     assert device.submitted is None
 
 
@@ -263,7 +263,8 @@ def test_adjusts_already_set_add_no_wait(atlas_factory, store):
     device = FakeDatePicker(1997, 3, 15)
     order = ("year", "month", "day")
     answer = page(device, *parts(device, order, "March"), goal_reached=True)
-    run = start(atlas_factory, FakeNavigator([answer, merci()]), "15/03/1997")
+    nav = FakeNavigator([answer, answer, merci()])  # March is confirmed once (F1)
+    run = start(atlas_factory, nav, "15/03/1997")
     assert kinds(play(run, device.driver())) == ["tap", "done"]
 
 
@@ -342,3 +343,219 @@ def test_prompt_and_schema_describe_the_value_node():
     assert "year, then month, then day" in text
     assert "the non-editable element showing the current value" not in text
     assert not any(name in text for name in NAMES)
+    assert "of the TARGET, not of the value shown now" in text
+    assert "found only once" in text
+
+
+# ---- fix round 2: the display must be the target's, not the shown one (F1) ----------------
+
+
+def learned(atlas_factory, order=("year", "month", "day")):
+    device = FakeDatePicker(touched=False)
+    answer = page(device, *parts(device, order, "October"), goal_reached=True)
+    run = start(atlas_factory, FakeNavigator([answer, merci()]), "14/10/1997")
+    assert play(run, device.driver(), 150)[-1].type == "done"
+
+
+def display_answer(device, display):
+    return page(device, adjust(device, "month", display=display))
+
+
+def test_display_copied_from_the_screen_is_checked(atlas_factory, store):
+    learned(atlas_factory)
+    device = FakeDatePicker(2024, 10, 22, touched=False)
+    nav = FakeNavigator(
+        [display_answer(device, "October"), display_answer(device, "November")]
+    )
+    run = start(atlas_factory, nav, "16/11/1999")
+    assert play(run, device.driver(), 150)[-1].type == "done"
+    assert device.submitted == (1999, 11, 16)
+    asked, check = (r.hint for r in nav.requests)
+    for hint in (asked, check):
+        assert "11" in hint and "October 22, 1999" in hint
+    assert "TARGET" in asked and "is that month 11?" in check
+
+
+def test_display_of_a_first_answer_is_checked_too(atlas_factory, store):
+    device = FakeDatePicker(1999, 10, 16)
+    answer = page(
+        device, *parts(device, ("year", "month", "day"), "October"), goal_reached=True
+    )
+    nav = FakeNavigator([answer, display_answer(device, "November"), merci()])
+    run = start(atlas_factory, nav, "16/11/1999")
+    play(run, device.driver())
+    assert device.submitted == (1999, 11, 16)
+
+
+def test_month_already_right_is_confirmed_once(atlas_factory, store):
+    learned(atlas_factory)
+    device = FakeDatePicker(2003, 11, 22)
+    nav = FakeNavigator([display_answer(device, "November")] * 2)
+    run = start(atlas_factory, nav, "16/11/1999")  # year and day move: all re-read
+    assert play(run, device.driver(), 150)[-1].type == "done"
+    assert device.submitted == (1999, 11, 16)
+    assert len(nav.requests) == 2
+
+
+def test_no_answer_to_the_check_never_accepts(atlas_factory, store):
+    learned(atlas_factory)
+    device = FakeDatePicker(1999, 10, 16)
+    nav = FakeNavigator(
+        [display_answer(device, "October"), page(device), page(device), stop()]
+    )
+    run = start(atlas_factory, nav, "16/11/1999")
+    play(run, device.driver())
+    assert device.submitted is None
+    assert nav.requests[3].hint.startswith("adjust failed: no display")
+
+
+def test_one_display_never_stands_for_two_months(atlas_factory, store):
+    device = FakeDatePicker(1999, 3, 16)
+    first = page(device, adjust(device, "month", display="October"), submit=False)
+    second = page(
+        device,
+        adjust(device, "month", target_template="{expiry}", display="October"),
+    )
+    nav = FakeNavigator([first, second, second, stop()])
+    run = atlas_factory(nav, max_steps=100).start_run(
+        "d", GOAL, {"birthday": "16/10/1999", "expiry": "16/11/1999"}
+    )
+    play(run, device.driver())
+    assert device.submitted is None
+    assert nav.requests[3].hint.startswith("adjust failed: no display")
+
+
+# ---- fix round 2: adjusts kept when the recipe is replaced (F2) ------------------------------
+
+
+def stored_parts(store) -> list[str]:
+    """Part of each adjust (else the type) of the page's active recipe."""
+    with store._sessions() as s:
+        (recipe,) = [p.recipe for p in s.scalars(select(Policy)) if p.active]
+    return [x["adjust"]["part"] if x["adjust"] else x["type"] for x in recipe]
+
+
+def unstick(device, display):
+    """AI: the whole page first; after a failure the month alone, then submit."""
+    first = page(device, *parts(device, ("day", "month"), display), goal_reached=True)
+
+    def answer(req):
+        if any("Merci" in e for e in req.elements):
+            return merci()
+        if req.hint and ("failed" in req.hint):
+            device.stuck.clear()
+            month = adjust(device, "month", display=display)
+            return page(device, month, goal_reached=True)
+        return first
+
+    return FakeNavigator(answer)
+
+
+@pytest.mark.parametrize("begin", [(2023, 1, 29), (2023, 2, 10)])
+def test_day_kept_when_the_month_fails(atlas_factory, store, begin):
+    # January: the day is set then clamped; February: it was put off
+    device = FakeDatePicker(*begin, stuck={"month"})
+    nav = unstick(device, "March")
+    run = start(atlas_factory, nav, "31/03/2023")
+    play(run, device.driver(), 150)
+    assert device.submitted == (2023, 3, 31)
+    assert stored_parts(store) == ["day", "month", "tap"]
+    failed = nav.requests[1]
+    assert "month of {birthday}" in failed.hint
+    if begin[1] == 2:
+        assert "day: put off, not set" in failed.hint
+        assert any("day: put off, not set" in h for h in failed.history)
+
+
+def test_day_kept_when_a_month_swipe_is_not_executed(atlas_factory, store):
+    device = FakeDatePicker(2023, 1, 29)
+    nav = unstick(device, "March")
+    run = start(atlas_factory, nav, "31/03/2023")
+    drv, refused = device.driver(), False
+    for _ in range(150):
+        action = run.next_step(drv.observe())
+        if action.type in ("done", "failed"):
+            break
+        if not refused and "month" in action.reason:
+            refused = True
+            run.report(Outcome(ok=False, error="gesture refused"))
+        else:
+            run.report(drv.execute(action))
+    assert refused and device.submitted == (2023, 3, 31)
+    assert stored_parts(store) == ["day", "month", "tap"]
+
+
+def test_replay_of_the_recipe_learned_after_a_failure(atlas_factory, store):
+    device = FakeDatePicker(2023, 1, 29, stuck={"month"})
+    run = start(atlas_factory, unstick(device, "March"), "28/03/2023")
+    play(run, device.driver(), 150)
+    assert device.submitted == (2023, 3, 28)
+    again = FakeDatePicker(2023, 1, 29)
+    nav = FakeNavigator([display_answer(again, "August")])
+    run2 = start(atlas_factory, nav, "20/08/2023")
+    assert play(run2, again.driver(), 150)[-1].type == "done"
+    assert again.submitted == (2023, 8, 20)
+
+
+def test_day_kept_when_a_repair_replaces_the_recipe(atlas_factory, store):
+    device = FakeDatePicker(2023, 3, 29)
+    first = page(device, *parts(device, ("day", "month"), "March"), goal_reached=True)
+
+    def answer(req):
+        if any("Merci" in e for e in req.elements):
+            return merci()
+        if req.hint == "selector not found":
+            return page(device, goal_reached=True)
+        return first
+
+    run = start(atlas_factory, FakeNavigator(answer), "31/03/2023")
+    drv = device.driver()
+    run.report(drv.execute(run.next_step(drv.observe())))
+    run._recipe.steps[1].adjust.control.rank = 9  # the month wheel is not found
+    play(run, drv, 150)
+    assert device.submitted == (2023, 3, 31)
+    assert stored_parts(store) == ["day", "tap"]
+
+
+def test_adjusts_forgotten_once_another_step_was_served(atlas_factory, store):
+    device = FakeDatePicker(2023, 3, 29, refusals=1)
+    nav = FakeNavigator(
+        [page(device, adjust(device, "day"), goal_reached=True), page(device), merci()]
+    )
+    run = start(atlas_factory, nav, "31/03/2023")
+    play(run, device.driver())
+    assert device.submitted == (2023, 3, 31)
+    assert not run._kept
+    with store._sessions() as s:
+        recipes = [p.recipe for p in s.scalars(select(Policy))]
+    assert [x["type"] for x in recipes[-1]] == ["tap"]
+
+
+def test_adjusts_forgotten_when_their_variable_changes(atlas_factory, store):
+    device = FakeDatePicker(2023, 3, 29)
+    nav = FakeNavigator([page(device, *parts(device, ("day", "month"), "May"))])
+    run = start(atlas_factory, nav, "31/05/2023")
+    drv = device.driver()
+    while "month" not in (action := run.next_step(drv.observe())).reason:
+        run.report(drv.execute(action))
+    assert run._kept
+    run.provide({"other": "x"})
+    assert run._kept
+    run.provide({"birthday": "30/05/2023"})
+    assert not run._kept
+
+
+# ---- fix round 2: the designated value node must show something (F4) ------------------------
+
+
+def test_wheel_without_text_is_refused_as_value(atlas_factory, store):
+    device = FakeDatePicker(touched=False)
+    wheel = adjust(device, "year")
+    bad = page(device, wheel.model_copy(update={"value_index": wheel.control_index}))
+    good = page(device, wheel, goal_reached=True)
+    nav = FakeNavigator([bad, good, merci()])
+    run = start(atlas_factory, nav, "22/12/2020")
+    play(run, device.driver())
+    assert "displays the value" in nav.requests[1].hint
+    assert "placeholder" in nav.requests[1].hint
+    assert device.submitted == (2020, 12, 22)

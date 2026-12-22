@@ -20,7 +20,7 @@ from adb_atlas.contract import (
     VariableValue,
 )
 from adb_atlas.engine import serve
-from adb_atlas.engine.adjusting import Adjusting, AdjustState
+from adb_atlas.engine.adjusting import Adjusting, AdjustState, KeptAdjust
 from adb_atlas.engine.discover import ALREADY_SERVED_HINT, Discovery
 from adb_atlas.engine.generation import Generation
 from adb_atlas.engine.instances import Instances
@@ -173,6 +173,11 @@ class Run(Serving, Adjusting, Discovery, Generation, Queries, Replays, Instances
         self._adjust: AdjustState | None = None
         self._adjust_idle = 0  # adjusts ended without an action in this next_step
         self._displays: dict[tuple[int, str, str], str | None] = {}
+        self._display_ok: set[tuple[int, str, str]] = set()
+        self._display_of: dict[tuple[int, str, str], int] = {}
+        # adjusts done or put off on this screen since the last other step
+        self._kept: dict[tuple[str, str], KeptAdjust] = {}
+        self._kept_screen: int | None = None
 
     # ---- public API ------------------------------------------------------------------
 
@@ -258,7 +263,7 @@ class Run(Serving, Adjusting, Discovery, Generation, Queries, Replays, Instances
         }
         for name, value in given.items():  # a replaced Secret stays masked
             self._retire(name, value)
-        self._forget_displays(
+        self._forget_adjusted(
             {n for n, value in given.items() if self._variables.get(n) != value}
         )
         self._variables.update(given)
