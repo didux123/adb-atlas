@@ -22,7 +22,7 @@ Ouvrir Google Messages sur la liste des conversations.
 - [ ] 1re exécution : `uv run atlas run --device $SERIAL --goal "Envoyer {message} à {contact}" --var contact=… --var message=… --app com.google.android.apps.messaging`. Des étapes `[ai]` apparaissent, le but se termine par `done` (Atlas reconnaît l'écran final, sans intervention). Le message est bien parti.
 - [ ] La page web montre les écrans, la recette et l'exécution.
 - [ ] 2e exécution (même commande) : **uniquement des étapes `[atlas]`**, aucune `[ai]`, jusqu'au dernier tap.
-- [ ] 3e exécution avec un **garde-fou explicite** : un petit script (boucle de README, avec `AdbDriver` de `adb_atlas.drivers.adb`) qui, au lieu d'exécuter un `tap` dont la cible (`selector.text`/`content_desc`) correspond au bouton d'envoi, appelle `run.finish("aborted")` et s'arrête. L'exécution est `aborted` sur la page web et le message n'est pas parti. (Repli : Ctrl-C avec le CLI, mais dépendant du timing ; code 130.)
+- [ ] 3e exécution avec un **garde-fou explicite** : un petit script (boucle de docs/reference.fr.md, avec `AdbDriver` de `adb_atlas.drivers.adb`) qui, au lieu d'exécuter un `tap` dont la cible (`selector.text`/`content_desc`) correspond au bouton d'envoi, appelle `run.finish("aborted")` et s'arrête. L'exécution est `aborted` sur la page web et le message n'est pas parti. (Repli : Ctrl-C avec le CLI, mais dépendant du timing ; code 130.)
 - [ ] **Garde-fou** : les étapes déjà exécutées de cette exécution interrompue sont **visibles et apprises** sur la page web (écrans/transitions présents), la dernière action non exécutée ne l'est pas.
 
 ## 3. Navigation par le graphe
