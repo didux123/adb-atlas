@@ -78,7 +78,7 @@ Atlas parle aux modèles par [LiteLLM](https://docs.litellm.ai/docs/providers) :
 ## L'intégrer à votre outil
 
 ```bash
-uv add git+https://github.com/didux123/adb-atlas
+uv add adb-atlas
 uv run atlas db upgrade      # une fois, avec ATLAS_DB_URL défini : crée les tables
 ```
 

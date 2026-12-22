@@ -19,7 +19,7 @@ Full design: [design notes](superpowers/specs/2026-12-21-adb-atlas-design.md) (i
 In another project:
 
 ```bash
-uv add git+https://github.com/didux123/adb-atlas
+uv add adb-atlas
 ```
 
 To work on Atlas itself:

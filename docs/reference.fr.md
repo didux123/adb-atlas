@@ -22,7 +22,7 @@ Validation sur téléphone : [docs/e2e-checklist.fr.md](e2e-checklist.fr.md).
 Dans un autre projet :
 
 ```bash
-uv add git+https://github.com/didux123/adb-atlas
+uv add adb-atlas
 ```
 
 Pour développer Atlas lui-même :
