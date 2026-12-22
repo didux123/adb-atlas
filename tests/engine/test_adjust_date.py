@@ -517,18 +517,161 @@ def test_day_kept_when_a_repair_replaces_the_recipe(atlas_factory, store):
     assert stored_parts(store) == ["day", "tap"]
 
 
-def test_adjusts_forgotten_once_another_step_was_served(atlas_factory, store):
-    device = FakeDatePicker(2023, 3, 29, refusals=1)
-    nav = FakeNavigator(
-        [page(device, adjust(device, "day"), goal_reached=True), page(device), merci()]
-    )
-    run = start(atlas_factory, nav, "31/03/2023")
-    play(run, device.driver())
-    assert device.submitted == (2023, 3, 31)
-    assert not run._kept
+class Revisited(FakeDatePicker):
+    """The button of the "Merci" screen opens the form again, reset."""
+
+    first = None
+
+    def click(self, x, y):
+        if self.submitted and y < 800:
+            self.first, self.submitted = self.submitted, None
+            self.year, self.month, self.day = 2023, 2, 10
+            return
+        super().click(x, y)
+
+
+class PopupOnRefusal(FakeDatePicker):
+    """A refused submit opens a dialog."""
+
+    def click(self, x, y):
+        refused = self.refusals and y >= 2100 and not self.popup_shown
+        super().click(x, y)
+        self.popup_shown = self.popup_shown or bool(refused)
+
+
+def submit_again(device, display):
+    """AI: the whole page first, then only the button whatever happened."""
+    asked = []
+
+    def answer(req):
+        if any("Merci" in e for e in req.elements):
+            return merci()
+        if any("Fermer" in e for e in req.elements):
+            return resp(
+                "Avis", actions=[ai_tap(index(device, "close"))], is_obstacle=True
+            )
+        asked.append(req.hint)
+        if len(asked) > 1:
+            return page(device, goal_reached=True)
+        return page(
+            device, *parts(device, ("day", "month"), display), goal_reached=True
+        )
+
+    return FakeNavigator(answer)
+
+
+@pytest.mark.parametrize("mode", ["unchanged", "not executed", "popup"])
+def test_adjusts_kept_until_the_submit_worked(atlas_factory, store, mode):
+    cls = PopupOnRefusal if mode == "popup" else FakeDatePicker
+    device = cls(2023, 3, 29, refusals=0 if mode == "not executed" else 1)
+    nav = submit_again(device, "May")
+    run = start(atlas_factory, nav, "31/05/2023")
+    drv, refused = device.driver(), mode != "not executed"
+    for _ in range(100):
+        action = run.next_step(drv.observe())
+        if action.type in ("done", "failed"):
+            break
+        if action.type == "tap" and not refused:
+            refused = True
+            run.report(Outcome(ok=False, error="refused"))
+        else:
+            run.report(drv.execute(action))
+    assert action.type == "done" and device.submitted == (2023, 5, 31)
     with store._sessions() as s:
-        recipes = [p.recipe for p in s.scalars(select(Policy))]
-    assert [x["type"] for x in recipes[-1]] == ["tap"]
+        recipes = [p.recipe for p in s.scalars(select(Policy)) if p.active]
+    types = [[x["type"] for x in r] for r in recipes]
+    assert ["adjust", "adjust", "tap"] in types
+    # another date: never submitted as the form shows it by default
+    again = FakeDatePicker(2023, 3, 29)
+    nav = FakeNavigator([display_answer(again, "August")] * 2)
+    run2 = start(atlas_factory, nav, "20/08/2023")
+    assert play(run2, again.driver(), 150)[-1].type == "done"
+    assert again.submitted == (2023, 8, 20)
+
+
+def test_adjusts_forgotten_once_the_submit_worked(atlas_factory, store):
+    device = Revisited(2023, 3, 29)
+    asked = []
+
+    def answer(req):
+        if any("Merci" in e for e in req.elements):
+            if device.first:
+                return merci()
+            return resp("Merci", actions=[ai_tap(index(device, "go"))])
+        asked.append(req.hint)
+        if len(asked) == 1:
+            return page(device, adjust(device, "day"))
+        return page(device, adjust(device, "month", display="March"))
+
+    run = start(atlas_factory, FakeNavigator(answer), "31/03/2023")
+    play(run, device.driver(), 150)
+    assert device.first == (2023, 3, 31)
+    assert device.submitted == (2023, 3, 10)  # the day is not set again
+    assert set(run._kept) <= {("{birthday}", "month")}
+
+
+def test_kept_adjusts_out_of_sight_are_neither_replayed_nor_unlearned(
+    atlas_factory, store
+):
+    device = FakeDatePicker(2023, 3, 29, refusals=1)
+    nav = submit_again(device, "May")
+    run = start(atlas_factory, nav, "31/05/2023")
+    drv = device.driver()
+    while (action := run.next_step(drv.observe())).type != "tap":
+        run.report(drv.execute(action))
+    run.report(drv.execute(action))
+    for kept in run._kept.values():  # as if the form had been scrolled
+        kept.step.adjust.control.rank = 9
+    assert play(run, drv, 100)[-1].type == "done"
+    assert device.submitted == (2023, 5, 31)
+    # nothing learned that would submit without the date
+    with store._sessions() as s:
+        recipes = [p.recipe for p in s.scalars(select(Policy)) if p.active]
+    assert ["tap"] not in [[x["type"] for x in r] for r in recipes]
+
+
+def test_corrected_mapping_of_the_same_wheel_replaces_the_kept_one(
+    atlas_factory, store
+):
+    device = FakeDatePicker(2004, 3, 29, stuck={"month"})
+
+    def answer(req):
+        if any("Merci" in e for e in req.elements):
+            return merci()
+        template, display = "{birthday}", "April"
+        if req.hint and "failed" in req.hint:
+            device.stuck.clear()
+            template, display = "{expiry}", "May"
+        return page(
+            device,
+            adjust(device, "year", target_template=template),
+            adjust(device, "month", target_template=template, display=display),
+            goal_reached=True,
+        )
+
+    run = atlas_factory(FakeNavigator(answer), max_steps=150).start_run(
+        "d", GOAL, {"birthday": "16/04/2006", "expiry": "16/05/2010"}
+    )
+    actions = play(run, device.driver(), 150)
+    assert actions[-1].type == "done" and len(actions) < 30
+    assert device.submitted == (2010, 5, 29)
+    with store._sessions() as s:
+        (recipe,) = [p.recipe for p in s.scalars(select(Policy)) if p.active]
+    assert [x["adjust"] and x["adjust"]["target_template"] for x in recipe] == [
+        "{expiry}",
+        "{expiry}",
+        None,
+    ]
+
+
+def test_repeated_display_already_reached_is_not_checked(atlas_factory, store):
+    device = FakeDatePicker(2023, 3, 20, refusals=1)
+    month = page(device, adjust(device, "month", display="May"), goal_reached=True)
+    nav = FakeNavigator([month, month, merci()])
+    run = start(atlas_factory, nav, "20/05/2023")
+    assert play(run, device.driver())[-1].type == "done"
+    assert device.submitted == (2023, 5, 20)
+    assert not any(r.hint and "display check" in r.hint for r in nav.requests)
 
 
 def test_adjusts_forgotten_when_their_variable_changes(atlas_factory, store):

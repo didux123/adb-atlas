@@ -175,9 +175,10 @@ class Run(Serving, Adjusting, Discovery, Generation, Queries, Replays, Instances
         self._displays: dict[tuple[int, str, str], str | None] = {}
         self._display_ok: set[tuple[int, str, str]] = set()
         self._display_of: dict[tuple[int, str, str], int] = {}
-        # adjusts done or put off on this screen since the last other step
+        # adjusts done or put off on this screen, until another goal step worked
         self._kept: dict[tuple[str, str], KeptAdjust] = {}
         self._kept_screen: int | None = None
+        self._kept_left = False  # another goal step made that screen change
 
     # ---- public API ------------------------------------------------------------------
 
@@ -204,6 +205,7 @@ class Run(Serving, Adjusting, Discovery, Generation, Queries, Replays, Instances
             self._need_resume = None
             self._recipe = None
         action = self._decide(ctx, hint)
+        self._leave_kept(ctx)
         self._ident, self._state, self._name = ctx.ident, ctx.state, ctx.name
         self._content = ctx.content
         return action
@@ -346,6 +348,8 @@ class Run(Serving, Adjusting, Discovery, Generation, Queries, Replays, Instances
         if pending is None:
             return fail_hint
         moved = ctx.ident != pending.ident or ctx.state != pending.state
+        if pending.scope == "goal" and pending.step.type != "adjust":
+            self._kept_left = ctx.ident != pending.ident
         if moved or exempt or typed:
             self._ledger.mark(pending)
             self._transition_from = (pending.screen_id, pending.step)

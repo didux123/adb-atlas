@@ -115,8 +115,8 @@ class Discovery:
 
         def _redact(self, text: str) -> str: ...
         def _kept_adjusts(
-            self, screen_id: int, steps: list[RecipeStep]
-        ) -> list[RecipeStep]: ...
+            self, ctx: ObsContext, screen_id: int, steps: list[RecipeStep]
+        ) -> tuple[list[RecipeStep], bool]: ...
         def _accept_generated(self, resp: NavigatorResponse) -> None: ...
         def _masking(self) -> dict[str, VariableValue]: ...
         def _pin_instance(self, recipe: Recipe, ctx: ObsContext) -> None: ...
@@ -362,7 +362,9 @@ class Discovery:
         """Store the AI's recipe as the screen's policy and start serving it.
         Returns `fresh` at the positions of the served steps: the adjusts already
         done or put off on this screen that a goal answer does not repeat come
-        first (task 22: read again before going on, and learned with it).
+        first (task 22: read again before going on, and learned with it). When
+        one of those is out of sight, the answer is served only: learned without
+        it, it would submit another run's form without that value.
 
         Persist rule for instance-specific screens (tasks 15/16): the stored
         instance is the union of the existing goal policy's, the answer's and the
@@ -378,7 +380,8 @@ class Discovery:
         existing: PolicyRecord | None = None
         nodes: list[InstanceNode] = []
         if scope == "goal":
-            kept = self._kept_adjusts(screen_id, steps)
+            kept, hidden = self._kept_adjusts(ctx, screen_id, steps)
+            serve_only = serve_only or hidden
             steps = [*kept, *steps]
             fresh = {len(kept) + i: f for i, f in fresh.items()}
             self._suspended = None  # another goal recipe starts

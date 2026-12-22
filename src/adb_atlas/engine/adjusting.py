@@ -14,8 +14,8 @@ change another (a day clamped to its month): consecutive adjusts that served any
 action are followed by one `wait`, then all read again from the first one, and
 set again if needed (AdjustRun, MAX_PASSES). One that cannot reach its target is
 put off once when others follow (day 31 while the month is February). Those done
-or put off are kept for the screen visit (KeptAdjust): a recipe that replaces this
-one starts with them.
+or put off are kept until another goal step made the screen change (KeptAdjust): a
+recipe that replaces this one, even after a submit without effect, starts with them.
 
 Every failure (value unchanged both ways, oscillation, too many actions, value
 unreadable, no display) is handed back to the AI with a hint, the recipe's policy
@@ -89,6 +89,13 @@ def target_name(spec: AdjustSpec, target: int | None) -> str:
     return f"the {part_name(spec)} of {spec.target_template}"
 
 
+def moved_nodes(spec: AdjustSpec, ctx: ObsContext) -> list[UiNode]:
+    """The nodes an adjust acts on (wheel, or both buttons); [] when out of sight."""
+    refs = [ref for ref in (spec.control, spec.inc, spec.dec) if ref is not None]
+    nodes = [resolve_ref(ref, ctx.root) for ref in refs]
+    return [n for n in nodes if n is not None] if None not in nodes else []
+
+
 @dataclass
 class AdjustState:
     """The adjust step being served: which one, and its decider."""
@@ -106,7 +113,7 @@ class AdjustState:
 
 @dataclass
 class KeptAdjust:
-    """An adjust done or put off since the last other step on this screen."""
+    """An adjust done or put off on this screen, not submitted yet."""
 
     step: RecipeStep
     put_off: bool
@@ -137,6 +144,7 @@ class Adjusting:
     _display_of: dict[tuple[int, str, str], int]
     _kept: dict[tuple[str, str], KeptAdjust]  # by (template, part)
     _kept_screen: int | None
+    _kept_left: bool
 
     if TYPE_CHECKING:
 
@@ -429,10 +437,10 @@ class Adjusting:
         if isinstance(state.decider, TextStepper) and spec is not None:
             key = (recipe.screen_id, spec.target_template, spec.part)
             self._display_ok.add(key)  # read again later: never checked twice
-            if state.target is not None:
+            if state.target is not None and spec.part == "month":
                 shown = normalize(state.decider.display)
                 self._display_of[(recipe.screen_id, spec.part, shown)] = state.target
-        self._keep(recipe, state.step, put_off=False)
+        self._keep(ctx, recipe, state.step, put_off=False)
         if count or not recipe.adjusts.passes:  # silent when only read again
             self._note(ctx, state.step, f"{state.label} reached in {count} actions")
         return self._next_adjust(ctx, recipe, fresh)
@@ -449,7 +457,7 @@ class Adjusting:
         self._adjust = None
         recipe.adjusts.deferred.add(recipe.pos)
         recipe.adjusts.retry = True
-        self._keep(recipe, step, put_off=True)
+        self._keep(ctx, recipe, step, put_off=True)
         assert step.adjust is not None
         name = part_name(step.adjust)
         self._note(ctx, step, f"{name}: put off, not set ({failure.reason})")
@@ -543,22 +551,55 @@ class Adjusting:
 
     # ---- adjusts kept for the screen visit ---------------------------------------------
 
-    def _keep(self, recipe: Recipe, step: RecipeStep, *, put_off: bool) -> None:
+    def _keep(
+        self, ctx: ObsContext, recipe: Recipe, step: RecipeStep, *, put_off: bool
+    ) -> None:
         assert step.adjust is not None
         if self._kept_screen != recipe.screen_id:
             self._kept.clear()
             self._kept_screen = recipe.screen_id
+        self._kept_left = False
+        self._drop_same_control(ctx, [step])
         key = (step.adjust.target_template, step.adjust.part)
         self._kept[key] = KeptAdjust(step, put_off)
 
+    def _drop_same_control(self, ctx: ObsContext, steps: list[RecipeStep]) -> None:
+        """Forget the kept adjusts of a control that `steps` set: the last
+        mapping wins (two of them would undo each other)."""
+        used = {id(n) for s in steps if s.adjust for n in moved_nodes(s.adjust, ctx)}
+        self._kept = {
+            key: kept
+            for key, kept in self._kept.items()
+            if kept.step.adjust is None
+            or used.isdisjoint(id(n) for n in moved_nodes(kept.step.adjust, ctx))
+        }
+
     def _kept_adjusts(
-        self, screen_id: int, steps: list[RecipeStep]
-    ) -> list[RecipeStep]:
-        """The kept adjusts a recipe starting on this screen does not repeat."""
+        self, ctx: ObsContext, screen_id: int, steps: list[RecipeStep]
+    ) -> tuple[list[RecipeStep], bool]:
+        """The kept adjusts a recipe starting on this screen does not repeat, and
+        whether some were left out, their control being out of sight."""
         if self._kept_screen != screen_id:
             self._kept.clear()
+        self._drop_same_control(ctx, steps)
         given = {(s.adjust.target_template, s.adjust.part) for s in steps if s.adjust}
-        return [kept.step for key, kept in self._kept.items() if key not in given]
+        missing = [
+            kept.step
+            for key, kept in self._kept.items()
+            if key not in given and kept.step.adjust is not None
+        ]
+        shown = [s for s in missing if s.adjust and moved_nodes(s.adjust, ctx)]
+        return shown, len(shown) < len(missing)
+
+    def _leave_kept(self, ctx: ObsContext) -> None:
+        """Once another goal step led to a screen that is no obstacle, the kept
+        adjusts were submitted: coming back to their screen starts afresh."""
+        if ctx.screen is None:  # not known yet (loading)
+            return
+        if ctx.screen.id == self._kept_screen:
+            self._kept_left = False
+        elif self._kept_left and not ctx.screen.is_obstacle:
+            self._kept.clear()
 
     # ---- display (text values) ---------------------------------------------------------
 
@@ -575,10 +616,12 @@ class Adjusting:
 
         One that matches what is shown before the control was moved to it may just
         be copied from the screen, and one already accepted for another number is
-        contradictory: checked by one more AI call."""
+        contradictory (months only): checked by one more AI call."""
         if spec.display:  # used once: a checked or corrected one replaces it
-            self._displays[key], spec.display = spec.display, None
-            self._display_ok.discard(key)
+            given, spec.display = spec.display, None
+            if normalize(given) != normalize(self._displays.get(key) or ""):
+                self._display_ok.discard(key)
+            self._displays[key] = given
         name, label = target_name(spec, target), self._redact(text)
         if key not in self._displays:
             hint = (

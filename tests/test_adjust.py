@@ -473,3 +473,12 @@ def test_text_stepper_shortens_a_fine_swipe_that_skips_items():
         i = (i + decision.sign * (2 if decision.size >= 0.4 else 1)) % 6
         decision = st.step(names[i])
     assert isinstance(decision, Done) and names[i] == "d"
+
+
+def test_one_wrap_is_never_counted_twice():
+    # the first change was the wrap (5 → 50), found out by the next one
+    cal = NumericCalibrator(target=70)
+    for value in (5, 50, 43, 40):
+        decision = cal.step(value)
+    assert cal.wraps == [("coarse", 5, 50)]
+    assert isinstance(decision, Move)

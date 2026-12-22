@@ -426,6 +426,7 @@ class NumericCalibrator(_Moves):
         if abs(change) < abs(known):  # what was measured first was the wrap
             if abs(known) > WRAP_SUSPECT and self.first_pair is not None:
                 self.wraps.append(self.first_pair)
+                self.first_pair = None  # one wrap, counted once
             self._record(move.gear, change)
         return None
 
