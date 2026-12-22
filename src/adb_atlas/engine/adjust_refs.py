@@ -31,7 +31,7 @@ def node_ref(
     """An adjust node: its selector without text/description (a wheel's text is
     its value) and its rank among the nodes that selector matches here."""
     selector = build_selector(node, variables, locale).model_copy(
-        update={"text": None, "content_desc": None}
+        update={"text": None, "content_desc": None, "row_text": None}
     )
     matches = ref_matches(selector, root)
     rank = next((i for i, n in enumerate(matches) if n is node), 0)

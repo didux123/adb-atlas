@@ -8,6 +8,7 @@ from adb_atlas.screen.parse import UiNode, iter_nodes, shows_hint
 from adb_atlas.templates import render, templatize
 
 _TEMPLATE = re.compile(r"\{\w+\}")
+_RANK = re.compile(r"\[\d+\]")
 # ids shared by the buttons of every app's dialogs (button1, button2...): they say
 # nothing of what the button does, only its label does
 DIALOG_BUTTON = "android:id/button"
@@ -35,6 +36,58 @@ def structural_path(node: UiNode) -> str:
     return f"#{anchor}/{path}" if anchor else path
 
 
+def row_label(node: UiNode) -> str:
+    """First text shown inside an element (a title comes before its details), else
+    first description. Texts without a letter (a badge) come last."""
+    inside = [n for n in iter_nodes(node) if not n.editable]
+    shown = [n.text for n in inside] + [n.content_desc for n in inside]
+    shown = [" ".join(s.split()) for s in shown if s.strip()]
+    return next((s for s in shown if any(c.isalpha() for c in s)), "".join(shown[:1]))
+
+
+def is_row(node: UiNode) -> bool:
+    """An element of a scrolling list that only its rank tells from the others: no
+    id, or one that several share."""
+    if node.scrollable or node.editable:
+        return False
+    area = node.parent
+    while area is not None and not area.scrollable:
+        area = area.parent
+    if area is None:
+        return False
+    if not node.resource_id:
+        return True
+    return sum(n.resource_id == node.resource_id for n in iter_nodes(area)) > 1
+
+
+def _shape(path: str) -> str:
+    """A structural path without the ranks."""
+    return _RANK.sub("", path)
+
+
+def _find_row(
+    sel: Selector, root: UiNode, variables: Mapping[str, VariableValue]
+) -> UiNode | None:
+    """The row showing the learned label; between several, the one at the learned
+    rank, else None."""
+    try:
+        wanted = _norm(render(sel.row_text or "", variables))
+    except KeyError:
+        return None
+    shape = _shape(sel.structural_path or "")
+    found = [
+        n
+        for n in iter_nodes(root)
+        if (n.resource_id or None) == sel.resource_id
+        and (n.class_name or None) == sel.class_name
+        and _norm(row_label(n)) == wanted
+        and _shape(structural_path(n)) == shape
+    ]
+    if len(found) > 1:
+        found = [n for n in found if structural_path(n) == sel.structural_path]
+    return found[0] if found else None
+
+
 def build_selector(
     node: UiNode,
     variables: Mapping[str, VariableValue],
@@ -51,8 +104,13 @@ def build_selector(
     if node.content_desc:
         desc = templatize(node.content_desc, variables)
     named = any(_TEMPLATE.search(v) for v in (text, desc) if v)
-    if positional and not named and not node.resource_id.startswith(DIALOG_BUTTON):
+    row = row_label(node) if text is None and desc is None and is_row(node) else ""
+    row = templatize(row, variables)
+    named = named or bool(_TEMPLATE.search(row))
+    placed = positional and not named and not node.resource_id.startswith(DIALOG_BUTTON)
+    if placed:
         text = desc = None
+        row = ""
     return Selector(
         resource_id=node.resource_id or None,
         structural_path=structural_path(node),
@@ -60,6 +118,8 @@ def build_selector(
         content_desc=desc,
         class_name=node.class_name or None,
         locale=locale,
+        row_text=row or None,
+        positional=placed,
     )
 
 
@@ -140,9 +200,15 @@ def resolve_selector(
     structure, so another label may mean another action (OK / DELETE). It is
     implied by a standard dialog button id and by `sel.strict`.
     """
-    node = _resolve(sel, root, variables, locale, strict)
+    if sel.row_text:
+        node = _find_row(sel, root, variables)
+    else:
+        node = _resolve(sel, root, variables, locale, strict)
     if node is None or not _inner_matches(sel, node, variables):
         return None
+    bare = not (sel.text or sel.content_desc or sel.inner_text or sel.row_text)
+    if bare and not sel.positional and is_row(node) and row_label(node):
+        return None  # learned before `row_text`: nothing says it is the right row
     return node
 
 

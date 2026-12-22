@@ -64,7 +64,7 @@ class Edge:
 def _placeholders(step: RecipeStep) -> set[str]:
     names: set[str] = set()
     for sel in step.selectors:
-        for value in (sel.text, sel.content_desc, sel.inner_text):
+        for value in (sel.text, sel.content_desc, sel.inner_text, sel.row_text):
             if value:
                 names.update(_PLACEHOLDER.findall(value))
     return names

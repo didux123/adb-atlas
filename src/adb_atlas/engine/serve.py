@@ -113,7 +113,7 @@ def _redact_selector(
     regenerated password still shown in a field) is not templatized, so masked."""
     if not selector:
         return
-    for key in ("text", "content_desc", "inner_text"):
+    for key in ("text", "content_desc", "inner_text", "row_text"):
         if selector.get(key):
             selector[key] = redact(selector[key])
 
@@ -195,7 +195,7 @@ def recipe_variables(steps: list[RecipeStep]) -> set[str]:
     for step in steps:
         values = [step.text_template]
         for sel in step.selectors:
-            values += [sel.text, sel.content_desc, sel.inner_text]
+            values += [sel.text, sel.content_desc, sel.inner_text, sel.row_text]
         for value in values:
             if value:
                 names.update(_PLACEHOLDER.findall(value))

@@ -646,6 +646,7 @@ class AtlasStore:
                 sel.locale,
                 sel.text,
                 sel.content_desc,
+                sel.row_text,
             )
 
         keys = [key(s) for s in step.selectors]

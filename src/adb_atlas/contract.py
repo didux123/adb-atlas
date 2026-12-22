@@ -75,6 +75,11 @@ class Selector(BaseModel):
     strict: bool = False
     # strict, element without a label of its own: the one shown inside it
     inner_text: str | None = None
+    # list row without a label of its own: the first text inside it. The row is found
+    # by it, its rank depends on where the scroll stopped
+    row_text: str | None = None
+    # meant by its place, whatever its label (first photo of a picker)
+    positional: bool = False
 
 
 class Target(BaseModel):
