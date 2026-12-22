@@ -99,7 +99,8 @@ def read_number(text: str, part: AdjustPart) -> int | None:
     - year: the only 4-digit number;
     - day: the only other number, next to a month written as a word;
     - month: the only other number, when no word could be the month;
-    - hour, minute, whole: the only number of the label."""
+    - hour: the only number, without any letter ("7 PM" is 7 or 19);
+    - minute, whole: the only number of the label."""
     if part == "whole":
         return date_part(text, part)
     if _date_fields(text) is not None:
@@ -118,6 +119,8 @@ def read_number(text: str, part: AdjustPart) -> int | None:
         return None
     worded = bool(_WORD.search(text))
     if part == "month" and worded:
+        return None
+    if part == "hour" and any(ch.isalpha() for ch in text):
         return None
     if years and (part in ("hour", "minute") or (part == "day" and not worded)):
         return None
@@ -356,8 +359,8 @@ class NumericCalibrator(_Moves):
     # biggest change kept, per gear
     largest: dict[str, int] = field(default_factory=lambda: {"coarse": 0, "fine": 0})
     first_pair: tuple[Gear, int, int] | None = None  # values around the first change
-    # a wrap (gear, low, high): the ends of the wheel, give or take a move
-    wrap: tuple[Gear, int, int] | None = None
+    # wraps (gear, low, high): the ends of the wheel, give or take a move
+    wraps: list[tuple[Gear, int, int]] = field(default_factory=list)
 
     def delta(self, gear: Gear) -> float | None:
         n = self.counts[gear]
@@ -410,24 +413,27 @@ class NumericCalibrator(_Moves):
             return Failure("adjust failed: the value moves unpredictably")
         if abs(change) > abs(known):  # this one wrapped: not a measure
             if abs(change) > WRAP_SUSPECT:
-                self.wrap = (move.gear, min(before, value), max(before, value))
+                self.wraps.append((move.gear, min(before, value), max(before, value)))
             return None
         self._forget("coarse", "fine")
         self.largest = {"coarse": 0, "fine": 0}
         if abs(change) < abs(known):  # what was measured first was the wrap
-            if abs(known) > WRAP_SUSPECT:
-                self.wrap = self.first_pair
+            if abs(known) > WRAP_SUSPECT and self.first_pair is not None:
+                self.wraps.append(self.first_pair)
             self._record(move.gear, change)
         return None
 
     def _off_wheel(self) -> Failure | None:
-        """A wrap showed where the wheel ends, and the target is beyond it."""
-        if self.wrap is None:
+        """Two wraps at least showed where the wheel ends, and the target is
+        beyond it each time (one alone may have skipped it: uneven moves)."""
+        if len(self.wraps) < 2:
             return None
-        gear, low, high = self.wrap
-        step = self.largest[gear]  # a value less than one move away may be skipped
-        if not step or low - step < self.target < high + step:
-            return None
+        for gear, low, high in self.wraps:
+            step = self.largest[gear]  # a value less than one move away: skipped?
+            if not step or low - step < self.target < high + step:
+                return None
+        low = min(w[1] for w in self.wraps)
+        high = max(w[2] for w in self.wraps)
         return Failure(
             f"adjust failed: {self.target} is not on this control ({low} to {high})"
         )

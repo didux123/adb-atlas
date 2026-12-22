@@ -92,3 +92,45 @@ def test_fake_navigator_traces_errors():
         fake.decide(make_req())
     assert fake.last_call.response is None
     assert fake.last_call.attempts[0].error == "no answer"
+
+
+def _no_temperature():
+    # as litellm raises it for a reasoning model (HTTP 400)
+    return litellm.BadRequestError(
+        "MistralException - temperature is controlled by reasoning_effort for this "
+        "model; omit it or use 1.0",
+        "x",
+        "p",
+    )
+
+
+def test_rejected_temperature_is_dropped_for_good(monkeypatch):
+    calls = []
+    # the free retry leaves the retry for an invalid answer untouched
+    patch(monkeypatch, [_no_temperature(), "bad", VALID_JSON, VALID_JSON], calls)
+    nav = LiteLLMNavigator("x", max_retries=1)
+    nav.decide(make_req())
+    assert "temperature" in calls[0]
+    assert all("temperature" not in c for c in calls[1:])
+    assert all("response_format" in c for c in calls)  # JSON mode is kept
+    assert nav.json_mode is True
+    nav.decide(make_req())
+    assert len(calls) == 4 and len(nav.last_call.attempts) == 1
+    assert "temperature" not in calls[3]
+
+
+def test_temperature_then_json_mode_rejected(monkeypatch):
+    calls = []
+    other = litellm.BadRequestError("response_format unsupported", "x", "p")
+    patch(monkeypatch, [_no_temperature(), other, VALID_JSON], calls)
+    nav = LiteLLMNavigator("x", max_retries=0)
+    nav.decide(make_req())
+    assert "response_format" not in calls[2] and nav.json_mode is False
+
+
+def test_temperature_rejection_is_bounded(monkeypatch):
+    calls = []
+    patch(monkeypatch, [_no_temperature()] * 5, calls)
+    with pytest.raises(NavigatorError):
+        LiteLLMNavigator("x").decide(make_req())
+    assert len(calls) == 3

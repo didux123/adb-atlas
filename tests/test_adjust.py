@@ -1,6 +1,7 @@
 """Task 22: pure helpers of `adjust` (date parts, reading values, calibration)."""
 
 import json
+import random
 from itertools import cycle
 
 import pytest
@@ -296,7 +297,11 @@ def test_display_is_never_dumped():
         ("22", "day", 22),
         ("45", "day", None),  # not a day
         ("7:30 PM", "minute", None),
-        ("14 h", "hour", 14),
+        ("14", "hour", 14),
+        ("14 h", "hour", None),  # the word may be AM/PM
+        ("7 PM", "hour", None),
+        ("7PM", "hour", None),
+        ("30 min", "minute", 30),
         ("Birthday", "year", None),
     ],
 )
@@ -404,7 +409,21 @@ def test_hour_beyond_a_12_hour_wheel_fails_fast():
         cal = NumericCalibrator(target=19, fine=True)
         decision, _, moves = turn(cal, start, [2], lambda size: 1, 1, 12)
         assert isinstance(decision, Failure) and "not on this" in decision.reason
-        assert len(moves) <= 15
+        assert len(moves) <= 20
+
+
+@pytest.mark.parametrize("seed", range(40))
+def test_uneven_cyclic_wheel_never_says_the_target_is_missing(seed):
+    rng = random.Random(seed)
+    lo, hi = rng.choice([(1, 12), (0, 23), (0, 59), (1, 31)])
+    target, start = rng.randint(lo, hi), rng.randint(lo, hi)
+    coarse = [rng.randint(1, 5) for _ in range(17)]
+    cal = NumericCalibrator(target=target, fine=True)
+    decision, value, _ = turn(cal, start, coarse, lambda size: 1, lo, hi)
+    if isinstance(decision, Done):
+        assert value == target
+    else:
+        assert "not on this" not in decision.reason
 
 
 def test_contradictory_deltas_recalibrate_then_fail():

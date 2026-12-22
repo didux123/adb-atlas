@@ -450,3 +450,30 @@ def test_texts_are_not_waited_for_without_a_swipe():
     before = now[0]
     drv.observe()  # only the observation right after the swipe
     assert round(now[0] - before, 3) == 0.3
+
+
+def test_slow_dumps_still_compare_the_texts_once():
+    dumps = _rolling([2008, 2006, 2006])
+
+    class Slow(FakeDevice):
+        def dump_hierarchy(self):
+            now[0] += 6.0  # slower than both the text cap and the settle timeout
+            return super().dump_hierarchy()
+
+    drv, now = _clocked(Slow(dumps=dumps))
+    drv.execute(_swipe())
+    assert drv.observe().ui_dump == dumps[1]
+
+
+def test_text_cap_starts_after_the_first_dump():
+    dumps = _rolling([2008, 2007, 2006, 2006])
+
+    class Slow(FakeDevice):
+        def dump_hierarchy(self):
+            now[0] += 0.4
+            return super().dump_hierarchy()
+
+    drv, now = _clocked(Slow(dumps=dumps))
+    now[0] = 0.0
+    drv.execute(_swipe())
+    assert drv.observe().ui_dump == dumps[-1]

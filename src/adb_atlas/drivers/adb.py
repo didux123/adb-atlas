@@ -198,8 +198,8 @@ class AdbDriver:
     def observe(self, settle_timeout: float = 5.0) -> Observation:
         d = self.device
         size = tuple(d.window_size())
-        start = self._clock()
-        deadline = start + settle_timeout
+        deadline = self._clock() + settle_timeout
+        text_deadline: float | None = None  # counted from the first dump
         swiped, self._swiped = self._swiped, False
         previous: tuple | None = None
         while True:
@@ -211,7 +211,12 @@ class AdbDriver:
             if key is not None and key == previous:
                 break
             now = self._clock()
-            if swiped and now >= start + TEXT_SETTLE:
+            if swiped and text_deadline is None:  # slow dumps: compare once anyway
+                text_deadline = now + TEXT_SETTLE
+                previous = key
+                self._sleep(0.3)
+                continue
+            if swiped and text_deadline is not None and now >= text_deadline:
                 swiped = False  # texts never settle (live feed): structure only
                 stable = key is not None and previous is not None
                 if stable and key[:2] == previous[:2]:

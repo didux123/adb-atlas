@@ -48,6 +48,7 @@ class LiteLLMNavigator:
         self.max_retries = max_retries
         self.temperature = temperature
         self.json_mode = json_mode
+        self._send_temperature = True  # False once the provider refused it
         self.last_call: AiCallTrace | None = None  # trace of the latest decide
         # LiteLLM prints "Provider List" / "Give Feedback" banners to stdout
         litellm.suppress_debug_info = True
@@ -83,7 +84,9 @@ class LiteLLMNavigator:
 
     def _complete(self, messages: list[dict], trace: AiCallTrace) -> str:
         """One answer's text. A provider rejecting the JSON-mode params gets a free
-        param-less retry, remembered for this navigator (json_mode turned off)."""
+        param-less retry, remembered for this navigator (json_mode turned off). One
+        rejecting only the temperature (reasoning models) gets a free retry
+        without it first, remembered too: JSON mode is kept."""
         plain = not self.json_mode
         while True:
             attempt = AiAttempt()
@@ -98,6 +101,14 @@ class LiteLLMNavigator:
                 rejected = isinstance(
                     exc, litellm.UnsupportedParamsError | litellm.BadRequestError
                 )
+                if (
+                    rejected
+                    and not plain
+                    and self._send_temperature
+                    and "temperature" in str(exc).lower()
+                ):
+                    self._send_temperature = False  # free retry too
+                    continue
                 if rejected and not plain:
                     plain = True  # free retry, not counted in max_retries
                     continue
@@ -112,7 +123,8 @@ class LiteLLMNavigator:
         kwargs: dict = {"model": self.model, "messages": messages, "drop_params": True}
         if not plain:
             kwargs["response_format"] = {"type": "json_object"}
-            kwargs["temperature"] = self.temperature
+            if self._send_temperature:
+                kwargs["temperature"] = self.temperature
         return litellm.completion(**kwargs)
 
     @staticmethod
