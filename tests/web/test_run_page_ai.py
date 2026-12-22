@@ -8,7 +8,7 @@ from adb_atlas.web.app import create_app
 
 @pytest.fixture
 def client(seeded_store):
-    return TestClient(create_app(seeded_store))
+    return TestClient(create_app(seeded_store), base_url="http://127.0.0.1:8765")
 
 
 def _first_run(store):

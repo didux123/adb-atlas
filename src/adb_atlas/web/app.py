@@ -7,12 +7,13 @@ from pathlib import Path
 from typing import Any
 
 from fastapi import FastAPI, HTTPException, Request
-from fastapi.responses import HTMLResponse, Response
+from fastapi.responses import HTMLResponse, JSONResponse, Response
 from fastapi.staticfiles import StaticFiles
 from fastapi.templating import Jinja2Templates
 from sse_starlette import EventSourceResponse
 
 from adb_atlas.knowledge.store import AtlasStore
+from adb_atlas.web.hosts import host_allowed
 from adb_atlas.web.live import POLL_INTERVAL, event_stream
 from adb_atlas.web.tree import build_tree
 
@@ -59,13 +60,26 @@ def timeline(
     return sorted(items, key=key)
 
 
-def create_app(store: AtlasStore, poll_interval: float = POLL_INTERVAL) -> FastAPI:
+def create_app(
+    store: AtlasStore,
+    poll_interval: float = POLL_INTERVAL,
+    *,
+    host: str = "127.0.0.1",
+    port: int = 8765,
+) -> FastAPI:
+    """The viewer served at `host`:`port`; any other Host header is refused."""
     app = FastAPI(title="ADB Atlas", docs_url=None, redoc_url=None)
     templates = Jinja2Templates(directory=str(HERE / "templates"))
     templates.env.filters["pretty"] = _pretty
     templates.env.filters["action"] = _action
     templates.env.filters["indent"] = _indent
     app.mount("/static", StaticFiles(directory=str(HERE / "static")), name="static")
+
+    @app.middleware("http")
+    async def guard(request: Request, call_next):
+        if not host_allowed(request.headers.get("host"), host, port):
+            return JSONResponse({"detail": "forbidden host"}, status_code=403)
+        return await call_next(request)
 
     def page(request: Request, name: str, **ctx: object) -> HTMLResponse:
         return templates.TemplateResponse(request, name, ctx)
@@ -137,7 +151,7 @@ def create_app(store: AtlasStore, poll_interval: float = POLL_INTERVAL) -> FastA
 
     @app.get("/runs/{run_id}", response_class=HTMLResponse)
     def run_page(request: Request, run_id: str):
-        run = next((r for r in store.recent_runs(500) if r["id"] == run_id), None)
+        run = store.get_run(run_id)
         if run is None:
             raise HTTPException(404, "unknown run")
         items = timeline(store.run_steps(run_id), store.ai_calls(run_id))

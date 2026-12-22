@@ -23,9 +23,9 @@ from pydantic import BaseModel, Field
 from adb_atlas.console.runner import BusyError, Console, NoNeedError
 from adb_atlas.contract import GenerateSpec, Secret, VariableValue
 from adb_atlas.web.app import _action
+from adb_atlas.web.hosts import allowed_hosts
 
 HERE = Path(__file__).parent
-LOOPBACK = {"127.0.0.1", "localhost", "::1"}
 SAFE_METHODS = {"GET", "HEAD", "OPTIONS"}
 CSP = (
     "default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self'; "
@@ -66,19 +66,6 @@ class ProvideBody(BaseModel):
     name: str = Field(min_length=1, max_length=100)
     value: str = Field(max_length=10_000)
     secret: bool = False
-
-
-def _hostport(host: str, port: int) -> str:
-    if ":" in host and not host.startswith("["):
-        host = f"[{host}]"  # IPv6 literal
-    return f"{host}:{port}"
-
-
-def allowed_hosts(host: str, port: int) -> set[str]:
-    """Host header values accepted: the bound host:port (any loopback name when
-    bound to loopback). Anything else (DNS rebinding) is refused."""
-    names = LOOPBACK if host in LOOPBACK else {host}
-    return {_hostport(name, port) for name in names}
 
 
 def _summary_step(s: dict[str, Any]) -> dict[str, Any]:

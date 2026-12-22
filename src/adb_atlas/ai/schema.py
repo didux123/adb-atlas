@@ -1,5 +1,6 @@
 """Request/response models exchanged with the AI navigator."""
 
+import threading
 from collections.abc import Sequence
 from typing import Annotated, Any, Literal, Protocol
 
@@ -258,12 +259,30 @@ class AiCallTrace(BaseModel):
     response: NavigatorResponse | None = None
 
 
+class PerThreadTrace:
+    """Gives a navigator a `last_call` of its own in each thread: runs sharing one
+    navigator from several threads never log each other's calls."""
+
+    def __init__(self) -> None:
+        self._traces = threading.local()
+
+    @property
+    def last_call(self) -> AiCallTrace | None:
+        return getattr(self._traces, "last_call", None)
+
+    @last_call.setter
+    def last_call(self, trace: AiCallTrace | None) -> None:
+        self._traces.last_call = trace
+
+
 class NavigatorError(RuntimeError):
     """The navigator could not produce a valid response."""
 
 
 class Navigator(Protocol):
     """`decide` only; a navigator MAY also expose `last_call: AiCallTrace | None`,
-    the trace of its latest decide (read with getattr by the engine)."""
+    the trace of its latest decide (read with getattr by the engine). When one
+    navigator serves runs in several threads, it must be per thread: inherit from
+    `PerThreadTrace`."""
 
     def decide(self, req: NavigatorRequest) -> NavigatorResponse: ...

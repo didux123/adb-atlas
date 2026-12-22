@@ -146,11 +146,23 @@ def redact_step(step: RecipeStep, variables: Mapping[str, VariableValue]) -> Rec
     return RecipeStep.model_validate(data)
 
 
+_CODE = re.compile(r"\d(?:[\s.-]?\d){3,}")
+
+
+def secret_pattern(value: str) -> str:
+    """Regex of a secret value; of a code, with at most one separator between two
+    digits."""
+    if _CODE.fullmatch(value):
+        return r"[\s.-]?".join(re.findall(r"\d", value))
+    return re.escape(value)
+
+
 def secret_redactor(
     variables: Mapping[str, VariableValue],
 ) -> Callable[[str], str] | None:
     """Replace Secret values (whole token, case-insensitive, len >= 2) by `***`,
-    also in their JSON-escaped forms (a raw LLM answer, a JSON dump).
+    also in their JSON-escaped forms (a raw LLM answer, a JSON dump). A code
+    (digits) is found however it is spaced: 482913, 482 913, 482-913.
 
     Known limitation: the screenshot pixels may still show a typed secret.
     """
@@ -167,7 +179,7 @@ def secret_redactor(
     values = [v for v in values if len(v) >= 2]
     if not values:
         return None
-    alts = "|".join(re.escape(v) for v in values)
+    alts = "|".join(map(secret_pattern, values))
     pattern = re.compile(rf"(?<!\w)(?:{alts})(?!\w)", re.IGNORECASE)
     return lambda value: pattern.sub(MASK, value)
 

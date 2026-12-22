@@ -14,6 +14,7 @@ from adb_atlas.ai.schema import (
     NavigatorError,
     NavigatorRequest,
     NavigatorResponse,
+    PerThreadTrace,
     generated_error,
 )
 from adb_atlas.contract import GenerateSpec, VariableValue
@@ -34,7 +35,7 @@ def _ms(started: float) -> int:
     return int((time.monotonic() - started) * 1000)
 
 
-class LiteLLMNavigator:
+class LiteLLMNavigator(PerThreadTrace):
     def __init__(
         self,
         model: str,
@@ -43,13 +44,13 @@ class LiteLLMNavigator:
         temperature: float = 0.0,
         json_mode: bool = True,
     ) -> None:
+        super().__init__()  # last_call: trace of the latest decide, per thread
         self.model = model
         self.vision = vision
         self.max_retries = max_retries
         self.temperature = temperature
         self.json_mode = json_mode
         self._send_temperature = True  # False once the provider refused it
-        self.last_call: AiCallTrace | None = None  # trace of the latest decide
         # LiteLLM prints "Provider List" / "Give Feedback" banners to stdout
         litellm.suppress_debug_info = True
 

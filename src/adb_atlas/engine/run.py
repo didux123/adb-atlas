@@ -246,8 +246,14 @@ class Run(Serving, Adjusting, Discovery, Generation, Queries, Replays, Instances
             self._failed_pairs.add((pending.policy_id, pending.screen_id))
             self._fail_hint = f"execution failed: {error or 'unknown error'}"
 
-    def finish(self, status: Literal["done", "aborted", "failed"]) -> None:
-        """End the run. Repeating the final status is a no-op; another one raises."""
+    def finish(
+        self, status: Literal["done", "aborted", "failed"], *, learn: bool = True
+    ) -> None:
+        """End the run. Repeating the final status is a no-op; another one raises.
+
+        "aborted" confirms the steps already run (your guard blocked the next one).
+        `learn=False`: a person cancelled, maybe because the path was wrong; none
+        of its steps is confirmed."""
         if self.status != "running":
             if status == self.status:
                 return
@@ -259,7 +265,7 @@ class Run(Serving, Adjusting, Discovery, Generation, Queries, Replays, Instances
             and pending.row_id == self._last_row
         ):
             self._ledger.mark(pending)  # the caller declares done after executing it
-        self._close(status)
+        self._close(status, learn=learn)
 
     def provide(self, variables: Mapping[str, VariableValue]) -> None:
         """Add variables (after need_variable). A plain str for a secret input (an
@@ -409,7 +415,8 @@ class Run(Serving, Adjusting, Discovery, Generation, Queries, Replays, Instances
         from_id, step = self._transition_from
         self._transition_from = None
         if from_id != to_screen:
-            self._store.record_transition(from_id, to_screen, self.goal, step)
+            stored = serve.redact_step(step, self._masking())
+            self._store.record_transition(from_id, to_screen, self.goal, stored)
 
     # ---- decision --------------------------------------------------------------------
 

@@ -7,10 +7,11 @@ from adb_atlas.ai.schema import (
     AiCallTrace,
     NavigatorRequest,
     NavigatorResponse,
+    PerThreadTrace,
 )
 
 
-class FakeNavigator:
+class FakeNavigator(PerThreadTrace):
     """Navigator returning canned responses; records every request and a trace."""
 
     model = "fake"
@@ -20,21 +21,21 @@ class FakeNavigator:
         responses: list[NavigatorResponse]
         | Callable[[NavigatorRequest], NavigatorResponse],
     ) -> None:
+        super().__init__()
         self._responses = responses
         self._index = 0
         self.requests: list[NavigatorRequest] = []
-        self.last_call: AiCallTrace | None = None
 
     def decide(self, req: NavigatorRequest) -> NavigatorResponse:
         self.requests.append(req)
-        self.last_call = AiCallTrace(model=self.model)
+        trace = self.last_call = AiCallTrace(model=self.model)
         try:
             resp = self._next(req)
         except Exception as exc:
-            self.last_call.attempts.append(AiAttempt(error=str(exc)))
+            trace.attempts.append(AiAttempt(error=str(exc)))
             raise
-        self.last_call.attempts.append(AiAttempt(raw_response=resp.model_dump_json()))
-        self.last_call.response = resp
+        trace.attempts.append(AiAttempt(raw_response=resp.model_dump_json()))
+        trace.response = resp
         return resp
 
     def _next(self, req: NavigatorRequest) -> NavigatorResponse:

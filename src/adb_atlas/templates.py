@@ -65,8 +65,11 @@ def templatize(text: str, variables: Mapping[str, VariableValue]) -> str:
 
 
 def literal_leaks(template: str, variables: Mapping[str, VariableValue]) -> list[str]:
+    """Variables whose value is written in clear (`{message}` is not one, even
+    when the value of `message` is "Message")."""
+    written = _PLACEHOLDER.sub("\x00", template)
     return [
         name
         for name, value in _text_vars(variables).items()
-        if re.search(rf"(?<!\w){re.escape(value)}(?!\w)", template, re.IGNORECASE)
+        if re.search(rf"(?<!\w){re.escape(value)}(?!\w)", written, re.IGNORECASE)
     ]

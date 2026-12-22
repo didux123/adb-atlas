@@ -400,7 +400,8 @@ def web(
             "and shows goals, screens and masked variables to anyone who can reach it",
             err=True,
         )
-    uvicorn.run(create_app(AtlasStore(url)), host=host, port=port)
+    app_ = create_app(AtlasStore(url), host=host, port=port)
+    uvicorn.run(app_, host=host, port=port)
 
 
 @app.command()
@@ -418,12 +419,13 @@ def console(
 
     from adb_atlas.console.app import create_app
     from adb_atlas.console.runner import Console
+    from adb_atlas.knowledge.store import is_memory_url
 
     db_url = os.environ.get("ATLAS_DB_URL")
     if not db_url:
         typer.echo("ATLAS_DB_URL is not set", err=True)
         raise typer.Exit(1)
-    if ":memory:" in db_url:  # one connection shared by the page and the run
+    if is_memory_url(db_url):  # one connection shared by the page and the run
         typer.echo(
             "ATLAS_DB_URL is an in-memory database (:memory:): the console needs "
             "a file or PostgreSQL database",

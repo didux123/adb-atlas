@@ -21,6 +21,7 @@ from adb_atlas.contract import (
     printable,
 )
 from adb_atlas.engine.run import RunFinishedError
+from adb_atlas.engine.serve import secret_pattern
 
 # echo(line, err): err=True for the lines the CLI writes to stderr
 Echo = Callable[..., None]
@@ -44,7 +45,7 @@ def redact(text: str, variables: Mapping[str, VariableValue]) -> str:
         reverse=True,
     )
     for value in values:
-        text = re.sub(rf"(?<!\w){re.escape(value)}(?!\w)", "***", text)
+        text = re.sub(rf"(?<!\w){secret_pattern(value)}(?!\w)", "***", text)
     return text
 
 
@@ -86,10 +87,10 @@ def describe(action: Action) -> str:
     return f"[{action.source}] {action.type} {target or extra} {action.reason}".rstrip()
 
 
-def finish_quietly(run_: Any, status: str) -> None:
+def finish_quietly(run_: Any, status: str, **options: bool) -> None:
     """finish(status), ignoring a run that already ended (in another status)."""
     try:
-        run_.finish(status)
+        run_.finish(status, **options)
     except RunFinishedError:
         pass
 
@@ -132,7 +133,14 @@ def drive(
     first = True
     try:
         if launch is not None:
-            driver.execute(launch)
+            outcome = driver.execute(launch)
+            if outcome is not None and not outcome.ok:  # wrong package, app removed
+                error = redact(
+                    outcome.error or "unknown error", masking(run_, variables)
+                )
+                echo(f"cannot launch {launch.package}: {error}", err=True)
+                run_.finish("failed")
+                return 1
         while True:
             if should_stop is not None and should_stop():
                 raise _Stopped
@@ -189,5 +197,7 @@ def drive(
         code = 1
         finish_quietly(run_, "failed")  # a crash, not a user abort
     finally:
-        finish_quietly(run_, "aborted")  # Ctrl-C (no-op if already finished)
+        # stopped by a person (no-op if already finished): nothing is confirmed, the
+        # path may be the reason why they stopped
+        finish_quietly(run_, "aborted", learn=False)
     return code

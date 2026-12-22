@@ -16,6 +16,7 @@ from alembic import command
 from alembic.config import Config
 from sqlalchemy import (
     Engine,
+    Select,
     and_,
     create_engine,
     delete,
@@ -25,6 +26,7 @@ from sqlalchemy import (
     update,
 )
 from sqlalchemy.dialects import postgresql, sqlite
+from sqlalchemy.engine import make_url
 from sqlalchemy.orm import Session, sessionmaker
 from sqlalchemy.pool import StaticPool
 
@@ -217,12 +219,19 @@ def _phash_digest(fp: Fingerprint) -> str | None:
 MIN_VARIANT_SIMILARITY = 0.6
 
 
+def is_memory_url(db_url: str) -> bool:
+    """An in-memory SQLite database (`sqlite://`, `sqlite:///:memory:`...)."""
+    if not db_url.startswith("sqlite"):
+        return False
+    return not make_url(db_url).database or ":memory:" in db_url
+
+
 class AtlasStore:
     def __init__(self, db_url: str) -> None:
         self.db_url = db_url
         kwargs: dict[str, Any] = {}
         if db_url.startswith("sqlite"):
-            if ":memory:" in db_url or db_url.rstrip("/").endswith("sqlite://"):
+            if is_memory_url(db_url):
                 kwargs = {
                     "poolclass": StaticPool,
                     "connect_args": {"check_same_thread": False},
@@ -1027,6 +1036,13 @@ class AtlasStore:
             )
 
     def recent_runs(self, limit: int = 50) -> list[dict[str, Any]]:
+        return self._runs(select(Run).order_by(Run.started_at.desc()).limit(limit))
+
+    def get_run(self, run_id: str) -> dict[str, Any] | None:
+        """One run, as in `recent_runs`. None if unknown."""
+        return next(iter(self._runs(select(Run).where(Run.id == run_id))), None)
+
+    def _runs(self, query: Select[tuple[Run]]) -> list[dict[str, Any]]:
         calls = (
             select(func.count())
             .where(AiCall.run_id == Run.id)
@@ -1046,9 +1062,7 @@ class AtlasStore:
                     "finished_at": _iso(r.finished_at),
                     "ai_calls": n,
                 }
-                for r, n in session.execute(
-                    select(Run, calls).order_by(Run.started_at.desc()).limit(limit)
-                )
+                for r, n in session.execute(query.add_columns(calls))
             ]
 
     def run_steps(self, run_id: str) -> list[dict[str, Any]]:

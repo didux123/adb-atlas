@@ -296,7 +296,7 @@ class EndlessRun(StubRun):
     def next_step(self, obs):
         return act("tap")
 
-    def finish(self, status):
+    def finish(self, status, learn=True):
         super().finish(status)
         self.status = status
 

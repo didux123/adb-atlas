@@ -249,8 +249,11 @@ class NavigationRun:
             self._dropped.add(self._last_edge.key)
             self._last_edge = None
 
-    def finish(self, status: Literal["done", "aborted", "failed"]) -> None:
-        """End the navigation. Repeating the final status is a no-op; another raises."""
+    def finish(
+        self, status: Literal["done", "aborted", "failed"], *, learn: bool = True
+    ) -> None:
+        """End the navigation. Repeating the final status is a no-op; another raises.
+        `learn` as in `Run.finish`: a navigation never teaches anything."""
         if self.status != "running":
             if status == self.status:
                 return

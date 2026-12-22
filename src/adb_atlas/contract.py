@@ -236,6 +236,9 @@ class Action(BaseModel):
     # launch_app only: force-stop the app, then start it (fresh main screen);
     # the caller must honour it (task 18). Never set by Atlas inside a goal recipe
     cold: bool = False
+    # type_text only: `text` holds a Secret and the field is not a password field, so
+    # it will be readable on screen. Normal for a code; your tool may refuse others
+    secret_in_plain_field: bool = False
     source: Literal["atlas", "ai"]
     screen_id: int | None = None
     confidence: float = 1.0

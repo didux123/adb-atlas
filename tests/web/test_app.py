@@ -10,7 +10,7 @@ from adb_atlas.web.live import event_stream
 
 @pytest.fixture
 def client(seeded_store):
-    return TestClient(create_app(seeded_store))
+    return TestClient(create_app(seeded_store), base_url="http://127.0.0.1:8765")
 
 
 def first_screen(store):

@@ -71,7 +71,7 @@ class StubRun:
     def provide(self, variables):
         self.provided.update(variables)
 
-    def finish(self, status):
+    def finish(self, status, learn=True):
         if self.finished and self.finished != status:
             raise RunFinishedError("already finished")
         self.finished = status

@@ -196,6 +196,10 @@ class Serving:
             )
         except KeyError as exc:  # template names a variable the caller did not give
             return self._ask_missing(ctx, step, exc.args[0], source)
+        if step.type == "type_text" and (node is None or not node.password):
+            action.secret_in_plain_field = serve.references_secret(
+                step.text_template, self._variables
+            )
         self._emit(action, ctx, policy_id=recipe.policy_id, pos=pos, step=step)
         if (
             recipe.scope == "goal"
@@ -288,11 +292,14 @@ class Serving:
         self._close(status)
         return action
 
-    def _close(self, status: Literal["done", "aborted", "failed"]) -> None:
-        """End the run; done/aborted confirm the executed policies, failed nothing."""
+    def _close(
+        self, status: Literal["done", "aborted", "failed"], *, learn: bool = True
+    ) -> None:
+        """End the run; done/aborted confirm the executed policies, failed nothing
+        (nor aborted with `learn` False)."""
         self.status = status
         self._recipe = None
-        if status in ("done", "aborted"):
+        if status == "done" or (status == "aborted" and learn):
             self._store.confirm_policies(self._ledger.policy_ids())
         last_goal = self._ledger.last_goal_policy()
         if status == "done" and last_goal is not None:
