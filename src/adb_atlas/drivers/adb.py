@@ -15,7 +15,13 @@ from typing import Any
 
 from adb_atlas.contract import Action, AppInfo, DeviceInfo, Observation, Outcome
 from adb_atlas.screen.fingerprint import compute_fingerprint
-from adb_atlas.screen.parse import InvalidDump, iter_nodes, local_state, parse_dump
+from adb_atlas.screen.parse import (
+    InvalidDump,
+    UiNode,
+    iter_nodes,
+    local_state,
+    parse_dump,
+)
 from adb_atlas.screen.selector import resolve_selector
 
 REMOTE_DIR = "/sdcard/Pictures/AdbAtlas"
@@ -27,6 +33,9 @@ INJECT_REFUSED = (
 # after a swipe, how long observe() waits at most for the texts to stop changing (a
 # wheel or list still rolling); a live feed never stops, so well below its timeout
 TEXT_SETTLE = 1.5
+# after launch_app, how long observe() waits at most for an app showing only bare
+# containers (measured: a stable skeleton for 6 s on a cold start, then the form)
+LAUNCH_SETTLE = 12.0
 _PNG_MAGIC = b"\x89PNG\r\n\x1a\n"
 _VERSION = re.compile(r"versionName=(\S+)")
 # "package/activity" lines of `cmd package query-activities --brief`; anything else
@@ -52,6 +61,19 @@ def _apps_json(apps: list[AppInfo]) -> list[dict[str, Any]]:
     ]
 
 
+def _bare_skeleton(root: UiNode) -> bool:
+    """Only containers: no text or description, nothing to touch or fill in."""
+    return not any(
+        n.text
+        or n.content_desc
+        or (
+            not n.children
+            and (n.clickable or n.long_clickable or n.checkable or n.editable)
+        )
+        for n in iter_nodes(root)
+    )
+
+
 class _TypeFailed(Exception):
     pass
 
@@ -71,6 +93,7 @@ class AdbDriver:
         self._clock = clock
         self._versions: dict[str, str | None] = {}
         self._swiped = False  # nothing observed since the last swipe
+        self._launched: str | None = None  # app launched, not observed since
 
     @property
     def device(self) -> Any:
@@ -119,6 +142,14 @@ class AdbDriver:
         if texts:
             return (*key, tuple((n.text, n.content_desc) for n in iter_nodes(root)))
         return key
+
+    @staticmethod
+    def _loading(xml: str, package: str, launched: str) -> bool:
+        """The app just launched shows nothing but bare containers yet."""
+        try:
+            return package == launched and _bare_skeleton(parse_dump(xml))
+        except InvalidDump:
+            return False
 
     def _app_version(self, package: str) -> str | None:
         if package not in self._versions:
@@ -196,37 +227,62 @@ class AdbDriver:
         return buf.getvalue()
 
     def observe(self, settle_timeout: float = 5.0) -> Observation:
+        """The screen once it stopped changing (at most `settle_timeout` s), as a
+        dump and a screenshot of the same moment: dumped again after the
+        screenshot, observed again when the screen changed in between."""
         d = self.device
         size = tuple(d.window_size())
-        deadline = self._clock() + settle_timeout
+        start = self._clock()
+        deadline = start + settle_timeout
         text_deadline: float | None = None  # counted from the first dump
         swiped, self._swiped = self._swiped, False
+        launched, self._launched = self._launched, None
         previous: tuple | None = None
         while True:
-            xml = d.dump_hierarchy()
-            current = d.app_current()
-            package = current.get("package") or ""
-            activity = current.get("activity")
-            key = self._stable_key(xml, package, activity, size, texts=swiped)
-            if key is not None and key == previous:
-                break
-            now = self._clock()
-            if swiped and text_deadline is None:  # slow dumps: compare once anyway
-                text_deadline = now + TEXT_SETTLE
-                previous = key
-                self._sleep(0.3)
-                continue
-            if swiped and text_deadline is not None and now >= text_deadline:
-                swiped = False  # texts never settle (live feed): structure only
-                stable = key is not None and previous is not None
-                if stable and key[:2] == previous[:2]:
+            while True:
+                xml = d.dump_hierarchy()
+                current = d.app_current()
+                package = current.get("package") or ""
+                activity = current.get("activity")
+                key = self._stable_key(xml, package, activity, size, texts=swiped)
+                waiting = launched is not None and self._loading(xml, package, launched)
+                if waiting:  # the app may take longer, then has to settle too
+                    deadline = max(deadline, start + LAUNCH_SETTLE)
+                if key is not None and key == previous and not waiting:
                     break
-                key = key[:2] if key is not None else None
-            previous = key
-            if now >= deadline:
+                now = self._clock()
+                if swiped and text_deadline is None:  # slow dumps: compare once anyway
+                    text_deadline = now + TEXT_SETTLE
+                    previous = key
+                    self._sleep(0.3)
+                    continue
+                if swiped and text_deadline is not None and now >= text_deadline:
+                    swiped = False  # texts never settle (live feed): structure only
+                    stable = key is not None and previous is not None
+                    if stable and key[:2] == previous[:2]:
+                        break
+                    key = key[:2] if key is not None else None
+                previous = key
+                if now >= deadline:
+                    break
+                self._sleep(0.3)
+            shot = self._png(d.screenshot())
+            after = d.dump_hierarchy()
+            latest = self._stable_key(after, package, activity, size)
+            if latest is None:  # not readable: keep the dump before the screenshot
                 break
+            if key is not None and latest == key[:2]:
+                xml = after  # same screen, its texts as fresh as the screenshot
+                break
+            if self._clock() >= deadline:  # never settles: the latest dump, shown
+                xml = after
+                current = d.app_current()
+                package = current.get("package") or ""
+                activity = current.get("activity")
+                shot = self._png(d.screenshot())
+                break
+            swiped, previous = False, latest
             self._sleep(0.3)
-        shot = self._png(d.screenshot())
         locale = self._locale()
         version = self._app_version(package) if package else None
         return Observation(
@@ -364,6 +420,7 @@ class AdbDriver:
                 self._cold_start(a.package)
             else:
                 d.app_start(a.package)
+            self._launched = a.package
         elif a.type == "wait":
             self._sleep(1.0)
         elif a.type == "push_file":

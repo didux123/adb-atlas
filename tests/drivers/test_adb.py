@@ -134,7 +134,7 @@ def test_observe_waits_until_stable():
     dev = FakeDevice(dumps=[read_fixture("loading.xml"), a, a])
     obs = driver(dev).observe()
     assert obs.ui_dump == a
-    assert sum(c == ("dump_hierarchy",) for c in dev.calls) == 3
+    assert sum(c == ("dump_hierarchy",) for c in dev.calls) == 4  # 1 after the shot
 
 
 def test_observe_invalid_dump_is_not_stable_and_noise_tolerated():
@@ -156,9 +156,11 @@ def test_observe_timeout_returns_last_dump():
         "s", device=dev, sleep=lambda s: None, clock=lambda: float(next(ticks))
     )
     obs = d.observe(settle_timeout=3)
-    # clock: deadline = 0 + 3; reads 1, 2, 3 -> stops at the third dump
-    assert sum(c == ("dump_hierarchy",) for c in dev.calls) == 3
-    assert obs.ui_dump == xs[0]  # the third (last) dump served
+    # clock: deadline = 0 + 3; reads 1, 2, 3 -> stops at the third dump, then one
+    # after the screenshot: another screen, so screenshot again (task 23)
+    assert sum(c == ("dump_hierarchy",) for c in dev.calls) == 4
+    assert obs.ui_dump == xs[1]  # the last dump served
+    assert sum(c[0] == "screenshot" for c in dev.calls) == 2
 
 
 def test_observe_fills_fields():
@@ -477,3 +479,133 @@ def test_text_cap_starts_after_the_first_dump():
     now[0] = 0.0
     drv.execute(_swipe())
     assert drv.observe().ui_dump == dumps[-1]
+
+
+# ---- a screen read too early (task 23, A2) ----------------------------------------------
+
+APP = "com.example.app"
+
+
+def _screen(*texts, package=APP, clickable=False):
+    """Nested containers holding one text view per text (none: a bare skeleton)."""
+    leaves = "".join(
+        f'<node class="android.widget.TextView" package="{package}" text="{t}" '
+        f'clickable="{str(clickable).lower()}" bounds="[0,{i * 9}][9,{i * 9 + 9}]" />'
+        for i, t in enumerate(texts)
+    )
+    pager = (
+        f'<node class="androidx.viewpager.widget.ViewPager" package="{package}" '
+        f'scrollable="true" bounds="[0,0][1080,2400]">{leaves}</node>'
+    )
+    return (
+        f'<hierarchy><node class="android.widget.FrameLayout" package="{package}" '
+        f'bounds="[0,0][1080,2400]">{pager}</node></hierarchy>'
+    )
+
+
+class Timeline(FakeDevice):
+    """Shows screens[i][1] from the second screens[i][0] on; dumps take 0.1 s."""
+
+    def __init__(self, *screens):
+        super().__init__()
+        self.screens, self.now = screens, 0.0
+        self.shown = []  # what each screenshot showed
+
+    def current(self):
+        return [xml for at, xml in self.screens if at <= self.now][-1]
+
+    def dump_hierarchy(self):
+        self.calls.append(("dump_hierarchy",))
+        xml = self.current()
+        self.now += 0.1
+        return xml
+
+    def screenshot(self, format=None):
+        self.now += 0.2
+        self.shown.append(self.current())
+        return super().screenshot(format)
+
+    def sleep(self, seconds):
+        self.now += seconds
+
+    def dumps_taken(self):
+        return self.calls.count(("dump_hierarchy",))
+
+
+def _timed(dev):
+    return AdbDriver("s", device=dev, sleep=dev.sleep, clock=lambda: dev.now)
+
+
+LAUNCH = Action(type="launch_app", package=APP, cold=True, source="atlas")
+FORM = _screen("Date", "Continuer", clickable=True)
+
+
+def test_screen_changing_during_the_screenshot_is_observed_again():
+    dev = Timeline((0, _screen("Chargement")), (0.55, FORM))
+    obs = _timed(dev).observe()
+    assert obs.ui_dump == FORM and dev.shown[-1] == FORM
+
+
+def test_ordinary_screen_costs_one_extra_dump():
+    dev = Timeline((0, FORM))
+    assert _timed(dev).observe().ui_dump == FORM
+    assert dev.dumps_taken() == 3 and len(dev.shown) == 1
+
+
+def test_screen_that_never_settles_ends_with_a_consistent_pair():
+    screens = [(i * 0.25, _screen(*"abcdef"[: 1 + i % 5])) for i in range(200)]
+    dev = Timeline(*screens)
+    obs = _timed(dev).observe(settle_timeout=3)
+    assert dev.now < 5
+    assert len(dev.shown) <= 10
+    assert obs.ui_dump in (x for _, x in screens)
+
+
+def test_invalid_dump_after_the_screenshot_keeps_the_valid_one():
+    dev = FakeDevice(dumps=[FORM, FORM, "", FORM, FORM])
+    assert driver(dev, clock=lambda: 0.0).observe().ui_dump == FORM
+    now = iter(range(100))
+    dev = FakeDevice(dumps=[FORM, FORM, ""])
+    obs = driver(dev, clock=lambda: float(next(now))).observe(settle_timeout=1)
+    assert obs.ui_dump == FORM
+
+
+def test_bare_skeleton_after_a_launch_is_waited_for():
+    dev = Timeline((0, _screen()), (8, FORM))
+    drv = _timed(dev)
+    drv.execute(LAUNCH)
+    obs = drv.observe()
+    assert obs.ui_dump == FORM and dev.shown[-1] == FORM
+    assert 8 <= dev.now < 10
+
+
+def test_opaque_app_is_only_slower_on_the_first_observation():
+    dev = Timeline((0, _screen()))
+    drv = _timed(dev)
+    drv.execute(LAUNCH)
+    assert drv.observe().ui_dump == _screen()
+    assert 11 <= dev.now <= 13.5
+    before = dev.now
+    drv.observe()
+    assert dev.now - before < 1.5
+
+
+@pytest.mark.parametrize(
+    "xml", [_screen("Bonjour"), _screen("", clickable=True), _screen(package="com.b")]
+)
+def test_launch_showing_something_is_not_waited_for(xml):
+    dev = Timeline((0, xml))
+    dev.app_current = lambda: {
+        "package": "com.b" if "com.b" in xml else APP,
+        "activity": ".M",
+    }
+    drv = _timed(dev)
+    drv.execute(LAUNCH)
+    drv.observe()
+    assert dev.now < 1.5
+
+
+def test_skeleton_without_a_launch_is_not_waited_for():
+    dev = Timeline((0, _screen()))
+    _timed(dev).observe()
+    assert dev.now < 1.5
