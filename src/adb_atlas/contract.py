@@ -73,6 +73,8 @@ class Selector(BaseModel):
     # the label must match whatever the language: tapping this element changed its
     # own label (Follow → Following), so another label means another action
     strict: bool = False
+    # strict, element without a label of its own: the one shown inside it
+    inner_text: str | None = None
 
 
 class Target(BaseModel):

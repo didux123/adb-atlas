@@ -25,7 +25,7 @@ from adb_atlas.contract import (
     VariableValue,
 )
 from adb_atlas.engine import serve
-from adb_atlas.engine.observe import observe
+from adb_atlas.engine.observe import UNREADABLE, Patience
 from adb_atlas.engine.run import RunFinishedError
 from adb_atlas.engine.state import ObsContext
 from adb_atlas.knowledge.store import AtlasStore, ScreenRecord, SideEffectSteps
@@ -64,7 +64,7 @@ class Edge:
 def _placeholders(step: RecipeStep) -> set[str]:
     names: set[str] = set()
     for sel in step.selectors:
-        for value in (sel.text, sel.content_desc):
+        for value in (sel.text, sel.content_desc, sel.inner_text):
             if value:
                 names.update(_PLACEHOLDER.findall(value))
     return names
@@ -184,6 +184,7 @@ class NavigationRun:
         self._variables: dict[str, VariableValue] = dict(variables)
         self._config = config
         self._store = store
+        self._patience = Patience()
         self._steps = 0
         self._last_row: int | None = None
         self._last_edge: Edge | None = None  # for report(); reset there
@@ -205,7 +206,7 @@ class NavigationRun:
         self._check_open()
         if obs.device_info is not None:
             self._store.upsert_device(self.device_id, obs.device_info)
-        ctx = observe(obs, self._store, self._config)
+        ctx = self._patience.observe(obs, self._store, self._config)
         if self._home_package is not None:
             return self._home_step(ctx, self._home_package)
         assert self._target is not None
@@ -218,6 +219,8 @@ class NavigationRun:
         if self._steps >= self._config.max_steps:
             current = ctx if isinstance(ctx, ObsContext) else None
             return self._terminal("failed", "max_steps", current)
+        if self._patience.exhausted:
+            return self._terminal("failed", UNREADABLE)
         if isinstance(ctx, str):  # invalid dump or loading
             return self._emit(Action(type="wait", source="atlas", reason=ctx))
         self._drop_ineffective(ctx)
@@ -316,6 +319,8 @@ class NavigationRun:
             return self._cold_launch(current, package)
         if self._steps >= self._config.max_steps:
             return self._terminal("failed", "max_steps", current)
+        if self._patience.exhausted:
+            return self._terminal("failed", UNREADABLE)
         if isinstance(ctx, str):  # invalid dump or loading
             return self._emit(Action(type="wait", source="atlas", reason=ctx))
         self._track(ctx)

@@ -24,7 +24,7 @@ from adb_atlas.engine.adjusting import Adjusting, AdjustState, KeptAdjust
 from adb_atlas.engine.discover import ALREADY_SERVED_HINT, Discovery
 from adb_atlas.engine.generation import Generation
 from adb_atlas.engine.instances import Instances
-from adb_atlas.engine.observe import observe
+from adb_atlas.engine.observe import UNREADABLE, Patience
 from adb_atlas.engine.query import Queries
 from adb_atlas.engine.replay import Replays
 from adb_atlas.engine.serving import Serving
@@ -32,6 +32,7 @@ from adb_atlas.engine.state import Ledger, ObsContext, Pending, Recipe, Resume
 from adb_atlas.instance import InstanceNode, mismatch_hint
 from adb_atlas.knowledge.store import AtlasStore
 from adb_atlas.recipe import RecipeStep
+from adb_atlas.screen.selector import make_strict
 
 if TYPE_CHECKING:
     from adb_atlas.atlas import AtlasConfig
@@ -120,6 +121,7 @@ class Run(Serving, Adjusting, Discovery, Generation, Queries, Replays, Instances
         self._config = config
         self._store = store
         self._nav = navigator
+        self._patience = Patience()
         self._steps = 0
         self._recipe: Recipe | None = None
         # goal recipe interrupted (left mid-way for an obstacle): resumed at its
@@ -193,7 +195,7 @@ class Run(Serving, Adjusting, Discovery, Generation, Queries, Replays, Instances
         self._settle_query()
         self._failed_now = set()
         self._adjust_idle = 0
-        ctx = observe(obs, self._store, self._config)
+        ctx = self._patience.observe(obs, self._store, self._config)
         if self._stuck is not None:  # no extra penalty: report() already counted
             current = ctx if isinstance(ctx, ObsContext) else None
             return self._terminal("failed", "atlas", self._stuck, current)
@@ -202,6 +204,8 @@ class Run(Serving, Adjusting, Discovery, Generation, Queries, Replays, Instances
             return self._terminal(
                 "failed", "atlas", "max_steps", current, penalise=True
             )
+        if self._patience.exhausted:
+            return self._terminal("failed", "atlas", UNREADABLE)
         if isinstance(ctx, str):  # invalid dump or loading: nothing stored
             return self._emit(Action(type="wait", source="atlas", reason=ctx))
         hint = self._learn(ctx)
@@ -333,12 +337,20 @@ class Run(Serving, Adjusting, Discovery, Generation, Queries, Replays, Instances
             and pending.step.type == "type_text"
             and ctx.fields != pending.fields
         )
+        # the touched element shows another label (Follow → Following)
+        relabelled = (
+            pending is not None
+            and ctx.ident == pending.ident
+            and ctx.state == pending.state
+            and ctx.relabelled(pending.touched)
+        )
         queried, self._queried = self._queried, False
         if (
             ctx.ident == self._ident
             and ctx.state == self._state
             and not self._content_moved
             and not typed
+            and not relabelled
         ):
             if not queried:  # a query never changes the screen: not a loop
                 self._streak += 1
@@ -355,9 +367,11 @@ class Run(Serving, Adjusting, Discovery, Generation, Queries, Replays, Instances
         if pending.scope == "goal" and pending.step.type != "adjust":
             self._kept_left = ctx.ident != pending.ident
             here = ctx.screen_id == self._kept_screen  # not a popup, elsewhere...
-            if (here and (moved or typed)) or self._before_adjust():
+            if (here and (moved or typed or relabelled)) or self._before_adjust():
                 self._cross_kept()
-        if moved or exempt or typed:
+        if relabelled:
+            self._make_strict(pending)
+        if moved or exempt or typed or relabelled:
             self._ledger.mark(pending)
             self._transition_from = (pending.screen_id, pending.step)
             if ctx.screen is not None:
@@ -368,6 +382,16 @@ class Run(Serving, Adjusting, Discovery, Generation, Queries, Replays, Instances
         self._fail_policy(pending.policy_id)
         self._recipe = None
         return "screen unchanged"
+
+    def _make_strict(self, pending: Pending) -> None:
+        """The step changed its own element's label: replayed only under the label it
+        had, in any language, or a run finding it done already would undo it."""
+        assert pending.touched is not None
+        for sel in pending.step.selectors:
+            make_strict(sel, pending.touched[1], self._variables)
+        if pending.policy_id is not None:
+            stored = serve.redact_step(pending.step, self._masking())
+            self._store.mark_strict(pending.policy_id, stored)
 
     def _before_adjust(self) -> bool:
         """The step just executed comes right before an adjust in its recipe: a tab

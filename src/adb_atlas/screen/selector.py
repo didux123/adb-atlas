@@ -89,6 +89,35 @@ def _label_matches(node: UiNode, text: str | None, desc: str | None) -> bool:
     return _text_matches(node, None if node.editable else text, desc)
 
 
+def inner_label(node: UiNode) -> str:
+    """Every label shown in an element, its own first (typed content excluded)."""
+    shown = [node, *iter_nodes(node)]
+    labels = [
+        value for n in shown if not n.editable for value in (n.text, n.content_desc)
+    ]
+    return " | ".join(" ".join(value.split()) for value in labels if value.strip())
+
+
+def make_strict(
+    sel: Selector, inner: str, variables: Mapping[str, VariableValue]
+) -> None:
+    """From now on `sel` designates its element only under this label."""
+    sel.strict = True
+    if not sel.text and not sel.content_desc:
+        sel.inner_text = templatize(inner, variables) or None
+
+
+def _inner_matches(
+    sel: Selector, node: UiNode, variables: Mapping[str, VariableValue]
+) -> bool:
+    if not sel.inner_text:
+        return True
+    try:
+        return _norm(inner_label(node)) == _norm(render(sel.inner_text, variables))
+    except KeyError:
+        return False
+
+
 def resolve_selector(
     sel: Selector,
     root: UiNode,
@@ -104,6 +133,19 @@ def resolve_selector(
     structure, so another label may mean another action (OK / DELETE). It is
     implied by a generic `android:id/` id and by `sel.strict`.
     """
+    node = _resolve(sel, root, variables, locale, strict)
+    if node is None or not _inner_matches(sel, node, variables):
+        return None
+    return node
+
+
+def _resolve(
+    sel: Selector,
+    root: UiNode,
+    variables: Mapping[str, VariableValue],
+    locale: str | None,
+    strict: bool,
+) -> UiNode | None:
     nodes = list(iter_nodes(root))
     templated = any(_TEMPLATE.search(v) for v in (sel.text, sel.content_desc) if v)
     try:

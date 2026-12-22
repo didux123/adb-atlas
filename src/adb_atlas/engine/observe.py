@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from dataclasses import dataclass
 from typing import TYPE_CHECKING
 
 from adb_atlas.contract import Observation
@@ -20,17 +21,56 @@ from adb_atlas.screen.parse import (
 if TYPE_CHECKING:
     from adb_atlas.atlas import AtlasConfig
 
+LOADING = "loading"
+INVALID = "invalid dump"
+
+
+# waits in a row on a screen that looks loading, then it is handled as it is (a
+# progress bar can be part of the page)
+MAX_LOADING_WAITS = 4
+# waits in a row without any app element in the dump, then the run fails
+MAX_UNREADABLE_WAITS = 8
+UNREADABLE = (
+    "no readable screen: the phone may be locked, or it only shows the system interface"
+)
+
+
+@dataclass
+class Patience:
+    """Observes for one run, and stops waiting for ever on the same problem."""
+
+    loading: int = 0
+    unreadable: int = 0
+
+    def observe(
+        self, obs: Observation, store: AtlasStore, config: AtlasConfig
+    ) -> ObsContext | str:
+        accept = self.loading >= MAX_LOADING_WAITS
+        ctx = observe(obs, store, config, accept_loading=accept)
+        self.loading = self.loading + 1 if ctx == LOADING else 0
+        self.unreadable = self.unreadable + 1 if ctx == INVALID else 0
+        return ctx
+
+    @property
+    def exhausted(self) -> bool:
+        return self.unreadable > MAX_UNREADABLE_WAITS
+
 
 def observe(
-    obs: Observation, store: AtlasStore, config: AtlasConfig
+    obs: Observation,
+    store: AtlasStore,
+    config: AtlasConfig,
+    *,
+    accept_loading: bool = False,
 ) -> ObsContext | str:
-    """The observation's context, or the reason to wait (invalid dump, loading)."""
+    """The observation's context, or the reason to wait (invalid dump, loading).
+    `accept_loading`: a screen that looks loading is handled as any other."""
     try:
         root = parse_dump(obs.ui_dump)
     except InvalidDump:
-        return "invalid dump"
-    if is_loading(root):
-        return "loading"
+        return INVALID
+    if is_loading(root) and not accept_loading:
+        return LOADING
     fp = serve.fingerprint(root, obs, config.sparse_min_interactive)
     screen = store.match_screen(
         fp, obs.package, obs.activity, config.similarity_threshold

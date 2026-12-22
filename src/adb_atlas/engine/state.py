@@ -11,6 +11,7 @@ from adb_atlas.knowledge.store import ScreenRecord
 from adb_atlas.recipe import RecipeStep
 from adb_atlas.screen.fingerprint import Fingerprint
 from adb_atlas.screen.parse import UiNode, iter_nodes
+from adb_atlas.screen.selector import inner_label, structural_path
 
 Source = Literal["atlas", "ai"]
 
@@ -87,6 +88,8 @@ class Pending:
     ident: str
     state: str
     fields: str = ""  # editable-field texts hash when served (run memory only)
+    # touched element: (structural path, labels shown in it), run memory only
+    touched: tuple[str, str] | None = None
 
 
 @dataclass
@@ -116,6 +119,16 @@ class ObsContext:
 
     def node(self, index: int) -> UiNode | None:
         return next((n for n in iter_nodes(self.root) if n.index == index), None)
+
+    def relabelled(self, touched: tuple[str, str] | None) -> bool:
+        """The touched element is still there, under another label."""
+        if touched is None:
+            return False
+        path, label = touched
+        node = next(
+            (n for n in iter_nodes(self.root) if structural_path(n) == path), None
+        )
+        return node is not None and inner_label(node) != label
 
 
 class Ledger:

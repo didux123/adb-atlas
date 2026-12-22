@@ -457,6 +457,10 @@ class Discovery:
             fresh = {len(kept) + i: f for i, f in fresh.items()}
             self._suspended = None  # another goal recipe starts
             existing = self._store.get_policy(self.goal, screen_id, scope="goal")
+            if resp.is_obstacle and existing is not None and existing.success > 0:
+                # the AI speaks of a popup, on a screen that is not one: this
+                # answer never takes the place of a recipe that worked
+                serve_only = True
             known = existing.instance_nodes if existing is not None else ()
             nodes = self._goal_instance(ctx, known, resp, steps)
         policy_id: int | None = None

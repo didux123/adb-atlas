@@ -14,7 +14,7 @@ from dataclasses import dataclass
 import imagehash
 from PIL import Image
 
-from adb_atlas.screen.parse import UiNode, interactive_nodes
+from adb_atlas.screen.parse import UiNode, interactive_nodes, iter_nodes
 
 _GRID = 3
 
@@ -24,6 +24,8 @@ class Fingerprint:
     key: str
     paths: frozenset[str]
     sparse: bool
+    # paths of the elements drawn over another interactive one (see `_covering`)
+    covering: frozenset[str] = frozenset()
 
 
 def _short_class(class_name: str) -> str:
@@ -65,8 +67,53 @@ def _is_interactive(node: UiNode) -> bool:
     )
 
 
+# a container as large as the window is a layout layer, not something on top
+_LAYER_AREA = 0.9
+
+
+def _covering(
+    placed: list[tuple[str, UiNode]], root: UiNode, screen_size: tuple[int, int]
+) -> frozenset[str]:
+    """Paths of the elements that hide the centre of an interactive one drawn before
+    them: the touch would reach them instead (a sheet, a popup, a banner)."""
+    centres = []
+    for n in iter_nodes(root):
+        x1, y1, x2, y2 = n.bounds
+        if _is_interactive(n) and not n.scrollable and x2 > x1 and y2 > y1:
+            centres.append((n, (x1 + x2) // 2, (y1 + y2) // 2))
+    out: set[str] = set()
+    layer = _LAYER_AREA * screen_size[0] * screen_size[1]
+    for path, node in placed:
+        x1, y1, x2, y2 = node.bounds
+        if not node.clickable and (
+            (x2 - x1) * (y2 - y1) >= layer
+            or not any(_is_interactive(n) for n in iter_nodes(node))
+        ):
+            continue
+        for under, x, y in centres:
+            if under.index >= node.index:
+                break
+            if x1 <= x < x2 and y1 <= y < y2 and not _inside(node, under):
+                out.add(path)
+                break
+    return frozenset(out)
+
+
+def _inside(node: UiNode, ancestor: UiNode) -> bool:
+    cur = node.parent
+    while cur is not None:
+        if cur is ancestor:
+            return True
+        cur = cur.parent
+    return False
+
+
 def _collect(
-    node: UiNode, prefix: str, screen_size: tuple[int, int], out: set[str]
+    node: UiNode,
+    prefix: str,
+    screen_size: tuple[int, int],
+    out: set[str],
+    placed: list[tuple[str, UiNode]],
 ) -> None:
     path = (
         f"{prefix}/{_signature(node, _cell(node, screen_size))}"
@@ -74,15 +121,20 @@ def _collect(
         else (_signature(node, _cell(node, screen_size)))
     )
     out.add(path)
-    _collect_children(node, path, screen_size, out)
+    placed.append((path, node))
+    _collect_children(node, path, screen_size, out, placed)
 
 
 def _collect_children(
-    node: UiNode, path: str, screen_size: tuple[int, int], out: set[str]
+    node: UiNode,
+    path: str,
+    screen_size: tuple[int, int],
+    out: set[str],
+    placed: list[tuple[str, UiNode]],
 ) -> None:
     if not node.scrollable:
         for child in node.children:
-            _collect(child, path, screen_size, out)
+            _collect(child, path, screen_size, out, placed)
         return
     seen: set[frozenset[str]] = set()
     for row in node.children:
@@ -136,11 +188,17 @@ def compute_fingerprint(
             sparse=True,
         )
     paths: set[str] = set()
+    placed: list[tuple[str, UiNode]] = []
     for child in root.children:
-        _collect(child, "", screen_size, paths)
+        _collect(child, "", screen_size, paths, placed)
     body = "\n".join(sorted(paths))
     key = hashlib.sha256(f"{package}|{activity or ''}|{body}".encode()).hexdigest()
-    return Fingerprint(key=key, paths=frozenset(paths), sparse=False)
+    return Fingerprint(
+        key=key,
+        paths=frozenset(paths),
+        sparse=False,
+        covering=_covering(placed, root, screen_size),
+    )
 
 
 def similarity(a: frozenset[str], b: frozenset[str]) -> float:

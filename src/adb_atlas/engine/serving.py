@@ -20,6 +20,8 @@ from adb_atlas.engine.needs import as_secret_need
 from adb_atlas.engine.state import Ledger, ObsContext, Pending, Recipe, Source
 from adb_atlas.knowledge.store import AtlasStore
 from adb_atlas.recipe import RecipeStep
+from adb_atlas.screen.parse import UiNode
+from adb_atlas.screen.selector import inner_label, structural_path
 
 if TYPE_CHECKING:
     from adb_atlas.atlas import AtlasConfig
@@ -89,6 +91,7 @@ class Serving:
         if step.type == "adjust":  # task 22: served as swipes/taps, no AI
             return self._serve_adjust(ctx, recipe, step, source, fresh)
         target: Target | None = None
+        node: UiNode | None = None
         if fresh is not None and pos in fresh:
             node, selector = fresh[pos]
             target = serve.node_target(node, selector, ctx.obs.screen_size)
@@ -104,10 +107,11 @@ class Serving:
                     swipe = recipe.steps[pos - 1]
                     return self._emit_step(ctx, recipe, pos - 1, swipe, None, source)
                 return self._repair(ctx)
-            target = serve.node_target(found[1], found[0], ctx.obs.screen_size)
+            node = found[1]
+            target = serve.node_target(node, found[0], ctx.obs.screen_size)
         elif step.rel_point is not None:
             target = Target(rel_point=step.rel_point)
-        action = self._emit_step(ctx, recipe, pos, step, target, source)
+        action = self._emit_step(ctx, recipe, pos, step, target, source, node)
         if action.type != "need_variable":
             recipe.pos += 1
             self._mark_served(recipe)
@@ -171,6 +175,7 @@ class Serving:
         step: RecipeStep,
         target: Target | None,
         source: Source,
+        node: UiNode | None = None,
     ) -> Action:
         """Turn a recipe step into an Action, record it and make it pending."""
         assert ctx.screen is not None
@@ -210,6 +215,9 @@ class Serving:
             ctx.ident,
             ctx.state,
             ctx.fields,
+            touched=(structural_path(node), inner_label(node))
+            if node is not None and step.type in ("tap", "long_press")
+            else None,
         )
         self._history.append(serve.history_line(ctx.screen.name, step))
         self._history = self._history[-HISTORY_SIZE:]

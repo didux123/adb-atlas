@@ -213,6 +213,10 @@ def _phash_digest(fp: Fingerprint) -> str | None:
     return None
 
 
+# every stored form of a screen looks at least this much like all the others
+MIN_VARIANT_SIMILARITY = 0.6
+
+
 class AtlasStore:
     def __init__(self, db_url: str) -> None:
         self.db_url = db_url
@@ -334,9 +338,21 @@ class AtlasStore:
                         if distance <= PHASH_MAX_DISTANCE and score > best_score:
                             best_id, best_score = screen_id, score
             else:
-                for screen_id, paths, _ in rows:
-                    score = similarity(fp.paths, frozenset(paths))
-                    if score >= threshold and score > best_score:
+                # near matches are kept as references: unless a screen looks like
+                # all of them, small successive changes would match anything
+                floor = min(MIN_VARIANT_SIMILARITY, threshold)
+                best: dict[int, float] = {}
+                drifted: set[int] = set()
+                for screen_id, stored, _ in rows:
+                    paths = frozenset(stored)
+                    score = similarity(fp.paths, paths)
+                    if score < floor:
+                        drifted.add(screen_id)
+                    # `covering`: something new lies over the screen
+                    if score >= threshold and not fp.covering - paths:
+                        best[screen_id] = max(score, best.get(screen_id, 0.0))
+                for screen_id, score in best.items():
+                    if screen_id not in drifted and score > best_score:
                         best_id, best_score = screen_id, score
             if best_id is None:
                 return None
@@ -609,6 +625,27 @@ class AtlasStore:
             session.execute(
                 update(Policy).where(Policy.id == policy_id).values(**values)
             )
+            self._notify(session, "policy", {"id": policy_id})
+
+    def mark_strict(self, policy_id: int, step: RecipeStep) -> None:
+        """Store that a step's selectors need their exact label (see Selector.strict)."""
+        wanted = {
+            (s.resource_id, s.structural_path): s for s in step.selectors if s.strict
+        }
+        with self._sessions.begin() as session:
+            policy = session.get(Policy, policy_id)
+            if policy is None:
+                return
+            recipe = [RecipeStep.model_validate(s) for s in policy.recipe]
+            for stored in recipe:
+                if stored.type != step.type:
+                    continue
+                for sel in stored.selectors:
+                    known = wanted.get((sel.resource_id, sel.structural_path))
+                    if known is not None:
+                        sel.strict, sel.inner_text = True, known.inner_text
+            policy.recipe = [s.model_dump(mode="json") for s in recipe]
+            policy.updated_at = utcnow()
             self._notify(session, "policy", {"id": policy_id})
 
     # ---- transitions -----------------------------------------------------------------
