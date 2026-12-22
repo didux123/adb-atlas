@@ -34,6 +34,10 @@ invent a short snake_case name. Set "secret" to true for otp_email, otp_sms and 
 password. For "choice", set "options" to the choices visible on screen (at most \
 20, each at most 80 characters). Once provided, the input is a variable: type it \
 with its template (e.g. {{otp_email}}).
+- When a form asks for information about the user that is neither in Variables nor \
+among the ones "Atlas may create" (a birthdate, a name, an address, a phone \
+number...), use "need_variable": never invent it, never put it in "generated". For \
+a date, say in "description" that it is expected as day/month/year.
 - Leave optional fields empty.
 - Set "is_obstacle" to true for popups, ads or permission dialogs unrelated to the \
 goal; the actions then only dismiss them (e.g. tap Close / Not now): at most 2 \
@@ -84,8 +88,9 @@ target. Give "value_index" (the element showing the current value: the wheel \
 itself, or a separate label or text field that changes with it, even one showing \
 the whole date or a placeholder; it is only read, never a password field), either "control_index" (the wheel to swipe, with \
 "orientation" vertical or horizontal) or "inc_index" and "dec_index" (the + and - \
-buttons), "target_template" (the goal variable, e.g. {{birthday}}, never a \
-literal value nor a secret) and "part" (year, month, day, hour, minute, or whole). \
+buttons), "target_template" (the template of a variable listed in Variables or in \
+"Atlas may create", never a literal value nor a secret; for any other one use \
+"need_variable") and "part" (year, month, day, hour, minute, or whole). \
 One adjust per control (a date with three wheels: three adjust actions, in the \
 order year, then month, then day: the days available depend on the others), then the \
 action that validates. When the target is shown as a word (a month name...), alone \
@@ -103,7 +108,8 @@ the 3rd in a row is dropped.
 is not in Variables, do not use need_variable: reference it with its template (e.g. \
 {{username}}) in the recipe. For a "text" one, also give its value in "generated" \
 (e.g. {{"username": "lea_martin_93"}}): it must obey the constraints visible on \
-the screen and the hint, at most 100 printable characters, and appear only in \
+the screen and the hint, at most 100 printable characters (a date: day/month/year, \
+or its month as a word, "22 Dec 2001"), and appear only in \
 "generated", never literally in a text_template. Never invent a value for a \
 "password" or "code" one: Atlas creates it and you never see it. If a value was \
 refused (e.g. "username already taken"), give a new value in "generated" (text) or \

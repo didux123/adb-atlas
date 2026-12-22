@@ -3,7 +3,7 @@ validation of the designated elements and target, building and resolving NodeRef
 
 from __future__ import annotations
 
-from collections.abc import Mapping
+from collections.abc import Collection, Mapping
 
 from adb_atlas.adjust import node_text, value_node
 from adb_atlas.ai.schema import AiAction
@@ -60,19 +60,23 @@ def resolve_ref(ref: NodeRef | None, root: UiNode) -> UiNode | None:
 
 
 def adjust_error(
-    action: AiAction, variables: Mapping[str, VariableValue]
+    action: AiAction,
+    variables: Mapping[str, VariableValue],
+    secrets: Collection[str] = (),
 ) -> str | None:
-    """Why an AI adjust target is refused: it must reference goal variables
-    only, none of them a Secret (its value could not be read or compared
-    without exposing it)."""
-    template = action.target_template or ""
-    names = placeholders(template)
-    if not names or any(name not in variables for name in names):
+    """Why an AI adjust target is refused: it must reference variables only, none
+    of them a Secret (its value could not be read or compared without exposing
+    it), nor one of `secrets` (names Atlas would create as Secret). A name without
+    a value yet is valid: created, or asked to the caller, when it is served."""
+    names = placeholders(action.target_template or "")
+    if not names:
         return (
-            "adjust: target_template must reference a goal variable, e.g. "
-            "{birthday} (never a literal value)"
+            "adjust: target_template must reference a variable by its {name}, never "
+            "a literal value; if no listed variable holds it, use need_variable"
         )
-    if any(isinstance(variables[name], Secret) for name in names):
+    if any(
+        name in secrets or isinstance(variables.get(name), Secret) for name in names
+    ):
         return "adjust: target_template must not reference a secret variable"
     if action.display is not None and (
         not printable(action.display).strip() or len(action.display) > MAX_DISPLAY_LEN
@@ -89,10 +93,13 @@ def shows_something(value: UiNode | None, control: UiNode | None) -> bool:
 
 
 def adjust_step(
-    action: AiAction, ctx: ObsContext, variables: Mapping[str, VariableValue]
+    action: AiAction,
+    ctx: ObsContext,
+    variables: Mapping[str, VariableValue],
+    secrets: Collection[str] = (),
 ) -> RecipeStep | str:
     """An AI adjust action → its recipe step, or an error hint."""
-    error = adjust_error(action, variables)
+    error = adjust_error(action, variables, secrets)
     if error is not None:
         return error
     refs: dict[str, NodeRef | None] = {}

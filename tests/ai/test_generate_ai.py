@@ -49,13 +49,21 @@ def test_generated_error_rules():
     assert generated_error(ok, SPECS) is None
     for bad in (
         {"pw": "x1!Aaaaa"},
-        {"nope": "x"},
         {"username": "y" * 101},
         {"username": "a\nb"},
         {"username": ""},
     ):
         resp = ok.model_copy(update={"generated": bad})
         assert generated_error(resp, SPECS) is not None, bad
+    # a name the caller does not let Atlas create: ignored (task 23)
+    other = ok.model_copy(update={"generated": {"nope": "x"}})
+    assert generated_error(other, SPECS) is None
+
+
+def test_prompt_asks_for_personal_information():
+    prompt = system_prompt()
+    assert "never invent it" in prompt and "day/month/year" in prompt
+    assert "{birthday}" not in prompt
 
 
 def test_generated_error_literal_value_in_template():

@@ -99,6 +99,13 @@ def invalid_templates(templates: Iterable[str], names: set[str]) -> list[str]:
     return bad
 
 
+def unknown_names(bad: Iterable[str]) -> list[str]:
+    """The names of invalid entries when all are well-formed `{name}` templates
+    (variables nobody gave), else []."""
+    found = [TEMPLATE.fullmatch(entry.strip()) for entry in bad]
+    return [m.group(1) for m in found if m] if all(found) else []
+
+
 def instance_error(bad: list[str]) -> str:
     listed = ", ".join(bad)
     return (

@@ -220,8 +220,15 @@ def test_rel_point_bounded():
     AiAction(type="tap", rel_point=(0.5, 0.2))
 
 
-def test_unknown_screen_instance_variable_triggers_retry(monkeypatch):
-    bad = response_json(screen_instance=["{nope}"])
+def test_unknown_screen_instance_variable_is_left_to_the_engine(monkeypatch):
+    patch(monkeypatch, [response_json(screen_instance=["{nope}"])], calls := [])
+    out = LiteLLMNavigator("x").decide(make_req(variables=[]))
+    assert [r.template for r in out.screen_instance] == ["{nope}"]
+    assert len(calls) == 1
+
+
+def test_malformed_screen_instance_triggers_retry(monkeypatch):
+    bad = response_json(screen_instance=["Paul"])
     good = response_json(screen_instance=["{contact}"])
     calls = []
     patch(monkeypatch, [bad, good], calls)
@@ -230,7 +237,7 @@ def test_unknown_screen_instance_variable_triggers_retry(monkeypatch):
     )
     assert [r.template for r in out.screen_instance] == ["{contact}"]
     assert len(calls) == 2
-    assert "{nope}" in calls[1]["messages"][-1]["content"]
+    assert "Paul" in calls[1]["messages"][-1]["content"]
 
 
 def test_screen_instance_may_name_a_secret_or_file(monkeypatch):

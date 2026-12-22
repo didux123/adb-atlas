@@ -17,7 +17,7 @@ from adb_atlas.ai.schema import (
     generated_error,
 )
 from adb_atlas.contract import GenerateSpec, VariableValue
-from adb_atlas.instance import instance_error, invalid_templates
+from adb_atlas.instance import instance_error, invalid_templates, unknown_names
 from adb_atlas.templates import literal_leaks
 
 _FENCE = re.compile(
@@ -151,7 +151,7 @@ class LiteLLMNavigator:
                 f"{listed}. Use the {{name}} template instead of the value."
             )
         bad = invalid_templates(out.instance_templates(), names)
-        if bad:
+        if bad and not unknown_names(bad):  # a name nobody gave: the engine's call
             return instance_error(bad)
         problem = generated_error(out, generatable)
         if problem is not None:

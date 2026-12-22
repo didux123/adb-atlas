@@ -124,7 +124,33 @@ class Serving:
                 description=spec.description or "required by the recipe",
                 kind=spec.kind,
             )
-        return MissingVariable(name=name, description="required by the recipe")
+        if step.type == "push_file":
+            return MissingVariable(
+                name=name, description="file required by the recipe", kind="file"
+            )
+        # another name in the same field: as secret as the one stored
+        kind = "password" if step.need is not None and step.need.secret else "text"
+        return MissingVariable(
+            name=name, description="required by the recipe", kind=kind
+        )
+
+    def _ask_missing(
+        self, ctx: ObsContext, step: RecipeStep, name: str, source: Source
+    ) -> Action:
+        """need_variable for a variable the current step lacks; the recipe is kept
+        at this step: provide() resumes it without the AI (task 17)."""
+        assert ctx.screen is not None
+        self._need_resume = name
+        return self._emit(
+            Action(
+                type="need_variable",
+                missing=self._missing(step, name),
+                source=source,
+                screen_id=ctx.screen.id,
+                reason=f"unknown variable {name}",
+            ),
+            ctx,
+        )
 
     def _can_rescroll(self, recipe: Recipe) -> bool:
         """Scroll-until-visible: previous step a swipe, list still moving, bounded."""
@@ -147,6 +173,9 @@ class Serving:
         """Turn a recipe step into an Action, record it and make it pending."""
         assert ctx.screen is not None
         reason = f"{ctx.screen.name} — step {pos + 1}/{len(recipe.steps)}"
+        file_var = step.file_var if step.type == "push_file" else None
+        if file_var and file_var not in self._variables:
+            return self._ask_missing(ctx, step, file_var, source)
         bad_file = serve.file_problem(step, self._variables, source)
         if bad_file is not None:  # push_file without a File variable: run fails
             problem, penalise = bad_file
@@ -159,20 +188,7 @@ class Serving:
                 step, target, ctx, self._variables, source, reason
             )
         except KeyError as exc:  # template names a variable the caller did not give
-            name = exc.args[0]
-            missing = self._missing(step, name)
-            # kept at this step: provide() resumes it without the AI (task 17)
-            self._need_resume = name
-            return self._emit(
-                Action(
-                    type="need_variable",
-                    missing=missing,
-                    source=source,
-                    screen_id=ctx.screen.id,
-                    reason=f"unknown variable {name}",
-                ),
-                ctx,
-            )
+            return self._ask_missing(ctx, step, exc.args[0], source)
         self._emit(action, ctx, policy_id=recipe.policy_id, pos=pos, step=step)
         if recipe.scope == "goal" and step.type != "need_variable":  # task 22
             if ctx.screen.id != self._kept_screen:

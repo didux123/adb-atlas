@@ -6,7 +6,7 @@ import io
 import json
 import os
 import re
-from collections.abc import Callable, Mapping, Sequence
+from collections.abc import Callable, Collection, Mapping, Sequence
 from typing import Any
 
 from PIL import Image
@@ -326,15 +326,17 @@ def convert_response(
     resp: NavigatorResponse,
     ctx: ObsContext,
     variables: Mapping[str, VariableValue],
+    secrets: Collection[str] = (),
 ) -> str | tuple[list[RecipeStep], Fresh]:
-    """AI actions → recipe steps (+ designated nodes by position), or an error hint."""
+    """AI actions → recipe steps (+ designated nodes by position), or an error hint.
+    `secrets`: names Atlas would create as Secret (never an adjust target)."""
     if not resp.actions:
         return "no action"
     steps: list[RecipeStep] = []
     fresh: Fresh = {}
     for pos, action in enumerate(resp.actions):
         if action.type == "adjust":
-            adjusted = adjust_step(action, ctx, variables)
+            adjusted = adjust_step(action, ctx, variables, secrets)
             if isinstance(adjusted, str):
                 return adjusted
             steps.append(adjusted)

@@ -277,14 +277,14 @@ def test_secret_target_is_an_invalid_answer(atlas_factory, store):
     assert "1997" not in rows
 
 
-def test_literal_or_unknown_target_is_invalid(atlas_factory, store):
+def test_literal_target_is_invalid(atlas_factory, store):
     device = FakeWheel(2008)
     literal = learn_answer(device, adjust(device, target_template="1997"))
     stop = resp("Date de naissance", impossible_reason="stop")
     nav = FakeNavigator([literal, stop])
     run = atlas_factory(nav).start_run("d", GOAL, {"birthday": "15/03/1997"})
     play(run, driver(device))
-    assert "must reference a goal variable" in nav.requests[1].hint
+    assert "must reference a variable" in nav.requests[1].hint
 
 
 def test_adjusted_variable_is_never_detected_as_the_instance(atlas_factory, store):

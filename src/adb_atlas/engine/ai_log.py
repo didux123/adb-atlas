@@ -46,6 +46,10 @@ def request_summary(req: NavigatorRequest) -> dict[str, Any]:
         "query_result": req.query_result,
         "has_screenshot": req.screenshot is not None,
         "entity_vars": list(req.entity_vars),
+        "resolvables": [r.model_dump(mode="json") for r in req.resolvables],
+        "generatable": [
+            {"name": g.name, "kind": g.kind, "hint": g.hint} for g in req.generatable
+        ],
     }
 
 

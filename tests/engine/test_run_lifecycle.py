@@ -306,12 +306,16 @@ def test_push_file_gives_local_path(atlas_factory, store):
     assert step["action"]["file_path"] == "plage.jpg"
 
 
-def test_push_file_unknown_variable_fails(atlas_factory, store):
+def test_push_file_unknown_variable_is_asked(atlas_factory, store):
     nav = FakeNavigator([push_resp("photo")])
     run = atlas_factory(nav).start_run("d", "Poster {photo}", {})
     a = run.next_step(obs("messages_list_3.xml"))
-    assert a.type == "failed" and "photo" in a.reason and run.status == "failed"
-    assert policy(store, a.screen_id)["failure"] == 0  # AI-sourced: no penalty
+    assert a.type == "need_variable" and a.missing.kind == "file"
+    assert policy(store, a.screen_id)["failure"] == 0
+    run.provide({"photo": File(path="/tmp/a.jpg")})
+    b = run.next_step(obs("messages_list_3.xml"))
+    assert b.type == "push_file" and b.file_path == "/tmp/a.jpg"
+    assert len(nav.requests) == 1
 
 
 def test_push_file_without_file_var_names_problem(atlas_factory, store):
@@ -355,7 +359,8 @@ def test_replayed_push_file_penalised_only_for_wrong_type(atlas_factory, store):
     learn.report(Outcome(ok=True))
     learn.finish("aborted")
     missing = atlas.start_run("d", "P {photo}", {})
-    assert missing.next_step(obs("messages_list_3.xml")).type == "failed"
+    need = missing.next_step(obs("messages_list_3.xml"))
+    assert need.type == "need_variable" and need.missing.kind == "file"
     assert policy(store, a.screen_id)["failure"] == 0  # caller's problem
     wrong = atlas.start_run("d", "P {photo}", {"photo": "texte"})
     assert wrong.next_step(obs("messages_list_3.xml")).type == "failed"

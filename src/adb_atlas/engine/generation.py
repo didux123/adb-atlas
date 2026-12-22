@@ -82,6 +82,7 @@ class Generation:
             answer: dict[str, Any] | None,
         ) -> Any: ...
 
+        def _forget_adjusted(self, names: set[str]) -> None: ...
         def _apps_for_ai(self) -> tuple[list[str] | None, int]: ...
         def _log_ai_call(self, *args: Any) -> None: ...
         def _ask(
@@ -140,6 +141,7 @@ class Generation:
         """Store a created value (replacing counts as a regeneration)."""
         if name in self._generated:
             self._regenerations[name] = self._regenerations.get(name, 0) + 1
+            self._forget_adjusted({name})  # what was set with the old value
         self._retire(name, value)
         self._generated[name] = value
         self._generated_history.setdefault(name, []).append(value)

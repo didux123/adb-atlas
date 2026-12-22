@@ -99,7 +99,7 @@ class AiAction(BaseModel):
     )
     target_template: str | None = Field(
         default=None,
-        description='adjust: the goal variable to reach, e.g. "{birthday}".',
+        description="adjust: the template of the listed variable to reach.",
     )
     part: AdjustPart | None = Field(
         default=None,
@@ -199,8 +199,9 @@ class NavigatorResponse(BaseModel):
 def generated_error(
     resp: NavigatorResponse, specs: Sequence[GenerateSpec]
 ) -> str | None:
-    """Why the answer's `generated` values are refused (None: valid). Only
-    generatable names of kind text; printable, <= 100 characters; never written
+    """Why the answer's `generated` values are refused (None: valid). Names the
+    caller does not let Atlas create are ignored (never used: the caller is asked);
+    the others must be of kind text; printable, <= 100 characters; never written
     literally in a text_template (the recipe references {name})."""
     if not resp.generated:
         return None
@@ -208,7 +209,7 @@ def generated_error(
     for name, value in resp.generated.items():
         kind = kinds.get(name)
         if kind is None:
-            return f'"generated" names a variable that is not generatable: {name}'
+            continue
         if kind != "text":
             return (
                 f'"generated" must not contain {name}: a {kind} is created by '

@@ -48,8 +48,8 @@ class RecipeStep(BaseModel):
     file_var: str | None = None
     missing: MissingVariable | None = None
     field_role: str | None = None
-    # type_text of an input the caller supplied after need_variable (task 17): what
-    # to ask again, without the AI, when a replay lacks that variable
+    # a step using an input the caller supplied after need_variable (task 17), or one
+    # nobody gave (task 23): what to ask, without the AI, when a run lacks it
     need: MissingVariable | None = None
     # launch_app: cold start (force-stop then start); learned steps keep it
     cold: bool = False

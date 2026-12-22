@@ -190,7 +190,6 @@ def test_text_value_from_generated_is_typed_and_returned(atlas_factory, store):
 @pytest.mark.parametrize(
     "bad",
     [
-        {"other": "x"},  # not a generatable name
         {"pw": "Secret123!"},  # password kind: never invented by the AI
         {"username": "x" * 101},  # too long
         {"username": "bob\x1b[2J"},  # control characters
@@ -205,6 +204,13 @@ def test_invalid_generated_is_retried(atlas_factory, bad):
     a = run.next_step(obs("conversation_empty.xml"))
     assert len(nav.requests) == 2 and "generated" in (nav.requests[1].hint or "")
     assert a.type == "type_text" and a.text == "bob_1"
+
+
+def test_generated_value_of_another_name_is_ignored(atlas_factory):
+    nav = FakeNavigator([type_resp(username="bob_1", other="x")])
+    run = atlas_factory(nav).start_run("d", GOAL, {}, generate=["username"])
+    assert run.next_step(obs("conversation_empty.xml")).text == "bob_1"
+    assert run.generated == {"username": "bob_1"} and "other" not in run._variables
 
 
 def test_generated_value_written_literally_in_a_template_is_invalid(atlas_factory):

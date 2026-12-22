@@ -82,12 +82,18 @@ def date_part(text: str, part: AdjustPart) -> int | None:
     """The number `part` designates in `text`, else None (then: text path).
 
     "whole": the one integer the text holds ("3", "70 kg"); a text with none or
-    several (a date) has no whole number."""
+    several (a date) has no whole number. A date with its month as a word ("Dec 22
+    2001", any order) is read like a shown label: its 4-digit year, its only other
+    number as the day; the month has no number."""
     if part == "whole":
         found = _INT.findall(text)
         return int(found[0]) if len(found) == 1 else None
     fields = _date_fields(text)
-    return None if fields is None else fields.get(part)
+    if fields is None:
+        if part not in ("year", "day") or not has_word(text):
+            return None
+        return _labelled(text, part)
+    return fields.get(part)
 
 
 def read_number(text: str, part: AdjustPart) -> int | None:
@@ -110,6 +116,11 @@ def read_number(text: str, part: AdjustPart) -> int | None:
             if a != b and max(a, b) <= 12:
                 return None
         return date_part(text, part)
+    return _labelled(text, part)
+
+
+def _labelled(text: str, part: AdjustPart) -> int | None:
+    """`part` among the numbers of a text that is no whole date (read_number)."""
     found = _DIGITS.findall(text)
     years = [n for n in found if len(n) == 4]
     if part == "year":

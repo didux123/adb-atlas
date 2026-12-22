@@ -23,12 +23,14 @@ from adb_atlas.contract import (
     VariableValue,
 )
 from adb_atlas.engine import ai_log, serve
+from adb_atlas.engine.needs import derived_need
 from adb_atlas.engine.state import Ledger, ObsContext, Recipe, Resume
 from adb_atlas.instance import (
     InstanceNode,
     NodeLike,
     instance_error,
     invalid_templates,
+    unknown_names,
 )
 from adb_atlas.knowledge.store import AtlasStore, PolicyRecord, ScreenRecord
 from adb_atlas.recipe import RecipeStep
@@ -178,7 +180,7 @@ class Discovery:
         answer = self._take_query_result()  # used once
         failure = ""
         base = hint  # a refused query adds to it, never replaces it
-        for _ in range(2):
+        for last in (False, True):
             req = self._request(ctx, hint, apps, answer)
             step_idx, started = self._steps, time.monotonic()
             if hasattr(self._nav, "last_call"):  # never log a previous call's trace
@@ -191,7 +193,7 @@ class Discovery:
             except NavigatorError as exc:
                 self._log_ai_call(req, None, "error", str(exc), step_idx, started)
                 return self._terminal("failed", "atlas", str(exc), ctx)
-            verdict = self._judge(ctx, resp, base, resume)
+            verdict = self._judge(ctx, resp, base, resume, last=last)
             if isinstance(verdict, _Retry):
                 self._log_ai_call(
                     req, resp, "invalid", verdict.failure, step_idx, started
@@ -203,15 +205,27 @@ class Discovery:
                 note = None if is_dismissal(resp, verdict[1], ctx) else NOT_DISMISSAL
             self._log_ai_call(req, resp, "ok", note, step_idx, started)
             self._accept_generated(resp)  # task 21: text values the AI created
+            if not isinstance(verdict, Action):
+                self._drop_stale_displays(resp, verdict[1])
             return verdict
         return self._terminal("failed", "atlas", failure, ctx)
 
     def _judge(
-        self, ctx: ObsContext, resp: NavigatorResponse, base: str | None, resume: Resume
+        self,
+        ctx: ObsContext,
+        resp: NavigatorResponse,
+        base: str | None,
+        resume: Resume,
+        *,
+        last: bool,
     ) -> Consulted | _Retry:
-        """Act on one AI answer, or say why it must be asked again."""
+        """Act on one AI answer, or say why it must be asked again (`last`: it
+        will not be)."""
         bad = invalid_templates(resp.instance_templates(), set(self._variables))
         if bad:  # screen_instance must name the run's variables only
+            unknown = unknown_names(bad)
+            if last and unknown and self._generate_specs.keys().isdisjoint(unknown):
+                return self._ask_instance(ctx, unknown[0], resp)  # task 23
             error = instance_error(bad)
             return _Retry(
                 serve.join_hints(base, error), f"invalid AI response: {error}"
@@ -246,14 +260,63 @@ class Discovery:
         if missing is not None:
             hint = f"package not installed: {missing}"
             return _Retry(hint, hint)
-        converted = serve.convert_response(resp, ctx, self._variables)
+        secrets = {n for n, spec in self._generate_specs.items() if spec.secret}
+        converted = serve.convert_response(resp, ctx, self._variables, secrets)
         if isinstance(converted, str):
             return _Retry(converted, f"invalid AI response: {converted}")
         if len(converted[0]) < len(resp.actions) and resp.goal_reached:
             # swipes capped (task 21): the dropped steps were meant to reach it
             resp = resp.model_copy(update={"goal_reached": False})
         self._attach_needs(converted[0], ctx)
+        self._derive_needs(*converted, resp.screen_name)
         return resp, *converted
+
+    def _ask_instance(
+        self, ctx: ObsContext, name: str, resp: NavigatorResponse
+    ) -> Action:
+        """The screen is specific to a variable nobody gave: asked to the caller,
+        then the AI decides again (provide())."""
+        missing = MissingVariable(
+            name=name, description=f"which one is meant (screen: {resp.screen_name})"
+        )
+        return self._emit(
+            Action(
+                type="need_variable",
+                missing=missing,
+                source="ai",
+                screen_id=ctx.screen_id,
+                reason=f"unknown variable {name}",
+            ),
+            ctx,
+        )
+
+    def _derive_needs(
+        self, steps: list[RecipeStep], fresh: serve.Fresh, screen_name: str
+    ) -> None:
+        """Task 23: a step using a variable nobody gave keeps what to ask, from its
+        use (the first such name; `_missing` asks the others alike)."""
+        for step in steps:
+            if step.need is not None or step.type == "need_variable":
+                continue
+            used = [step.file_var or ""]
+            used += placeholders(step.text_template or "")
+            if step.adjust is not None:
+                used += placeholders(step.adjust.target_template)
+            name = next((n for n in used if n and n not in self._variables), None)
+            if name is not None:
+                step.need = derived_need(name, steps, fresh, screen_name)
+
+    def _drop_stale_displays(
+        self, resp: NavigatorResponse, steps: list[RecipeStep]
+    ) -> None:
+        """An invented value Atlas did not take: the `display` given with it is not
+        the target's (asked again when the adjust is served)."""
+        stale = {n for n, v in resp.generated.items() if self._variables.get(n) != v}
+        for step in steps:
+            if step.adjust is not None and not stale.isdisjoint(
+                placeholders(step.adjust.target_template)
+            ):
+                step.adjust.display = None
 
     def _attach_needs(self, steps: list[RecipeStep], ctx: ObsContext) -> None:
         """Stable names (task 17): a type_text of an input asked on this screen by

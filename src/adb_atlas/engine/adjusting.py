@@ -53,7 +53,7 @@ from adb_atlas.adjust import (
     value_node,
 )
 from adb_atlas.ai.schema import Navigator, NavigatorError
-from adb_atlas.contract import Action, MissingVariable, Target, VariableValue, printable
+from adb_atlas.contract import Action, Target, VariableValue, printable
 from adb_atlas.engine import serve
 from adb_atlas.engine.adjust_refs import MAX_DISPLAY_LEN, resolve_ref
 from adb_atlas.engine.state import AdjustRun, ObsContext, Pending, Recipe, Source
@@ -87,11 +87,13 @@ def part_name(spec: AdjustSpec) -> str:
     return "value" if spec.part == "whole" else spec.part
 
 
-def target_name(spec: AdjustSpec, target: int | None) -> str:
-    """The target in words, for the AI: "month 11"."""
+def target_name(spec: AdjustSpec, rendered: str, target: int | None) -> str:
+    """The target in words, for the AI: "month 11", or 'the month of "Dec 22 2001"'
+    (the target's own text, never a Secret's)."""
     if target is not None:
         return f"{part_name(spec)} {target}"
-    return f"the {part_name(spec)} of {spec.target_template}"
+    of = "" if spec.part == "whole" else " of"
+    return f'the {part_name(spec)}{of} "{printable(rendered)}"'
 
 
 def moved_nodes(spec: AdjustSpec, ctx: ObsContext) -> list[UiNode]:
@@ -188,7 +190,9 @@ class Adjusting:
         def _terminal(
             self, status: Any, source: Any, reason: str, ctx: Any = None, **kw: Any
         ) -> Action: ...
-        def _missing(self, step: RecipeStep, name: str) -> MissingVariable: ...
+        def _ask_missing(
+            self, ctx: ObsContext, step: RecipeStep, name: str, source: Source
+        ) -> Action: ...
         def _mark_served(self, recipe: Recipe) -> None: ...
         def _fail_policy(self, policy_id: int | None) -> None: ...
         def _redact(self, text: str) -> str: ...
@@ -223,18 +227,7 @@ class Adjusting:
         try:
             rendered = render(spec.target_template, self._variables)
         except KeyError as exc:  # a variable the caller did not give (task 17)
-            name = exc.args[0]
-            self._need_resume = name  # provide() resumes at this step
-            return self._emit(
-                Action(
-                    type="need_variable",
-                    missing=self._missing(step, name),
-                    source=source,
-                    screen_id=ctx.screen.id,
-                    reason=f"unknown variable {name}",
-                ),
-                ctx,
-            )
+            return self._ask_missing(ctx, step, exc.args[0], source)
         if serve.references_secret(spec.target_template, self._variables):
             return self._adjust_failed(
                 ctx, recipe, step, "adjust refused: the target is a secret variable"
@@ -321,13 +314,14 @@ class Adjusting:
         current = read_number(text, spec.part)
         if target is None and (
             spec.part not in ("whole", "month")
-            or (spec.part == "month" and current is not None)
+            or (spec.part == "month" and current is not None and not has_word(rendered))
         ):
             # a number to set but the variable has no such part: never a text
             # search over a numeric wheel
             return Failure(
                 f"adjust failed: no {spec.part} in {spec.target_template} "
-                "(dates: dd/mm/yyyy, yyyy-mm-dd, dd-mm-yyyy, dd.mm.yyyy, hh:mm)"
+                "(dates: dd/mm/yyyy, yyyy-mm-dd, dd-mm-yyyy, dd.mm.yyyy, hh:mm, or "
+                "the month as a word with the day and the 4-digit year)"
             )
         if target is not None and current is not None:
             calibrator = NumericCalibrator(
@@ -361,7 +355,7 @@ class Adjusting:
             return AdjustState(
                 recipe, recipe.pos, step, "reveal", Revealer(), f"{name} ?→{goal}", text
             )
-        display = self._adjust_display(ctx, key, spec, text, target)
+        display = self._adjust_display(ctx, key, spec, rendered, text, target)
         if display is None:
             return Failure(f"adjust failed: no display for {display_hint(spec)}")
         stepper = TextStepper(
@@ -669,6 +663,7 @@ class Adjusting:
         ctx: ObsContext,
         key: tuple[int, str, str],
         spec: AdjustSpec,
+        rendered: str,
         text: str,
         target: int | None,
     ) -> str | None:
@@ -683,7 +678,10 @@ class Adjusting:
             if normalize(given) != normalize(self._displays.get(key) or ""):
                 self._display_ok.discard(key)
             self._displays[key] = given
-        name, label = target_name(spec, target), self._redact(text)
+        name, label = (
+            self._redact(target_name(spec, rendered, target)),
+            self._redact(text),
+        )
         if key not in self._displays:
             hint = (
                 f'{display_hint(spec)}: the control shows "{label}" now; give in '

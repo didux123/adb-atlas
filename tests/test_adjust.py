@@ -482,3 +482,30 @@ def test_one_wrap_is_never_counted_twice():
         decision = cal.step(value)
     assert cal.wraps == [("coarse", 5, 50)]
     assert isinstance(decision, Move)
+
+
+# ---- a target written with its month as a word (task 23, A0) ---------------------------
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "Dec 22 2001",
+        "22 décembre 2001",
+        "December 22, 2001",
+        "2001, 22. Dez",
+        "le 22 déc. 2001",
+    ],
+)
+def test_target_with_a_worded_month(text):
+    assert date_part(text, "year") == 2001
+    assert date_part(text, "day") == 22
+    assert date_part(text, "month") is None  # a word: no number, no month table
+    assert date_part(text, "hour") is None
+
+
+@pytest.mark.parametrize(
+    "text", ["22 12 2001", "Dec 45 2001", "Dec 22 2001 10:30", "Dec 2 3"]
+)
+def test_ambiguous_target_day_is_not_read(text):
+    assert date_part(text, "day") is None
