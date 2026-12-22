@@ -141,7 +141,8 @@ class Generation:
         """Store a created value (replacing counts as a regeneration)."""
         if name in self._generated:
             self._regenerations[name] = self._regenerations.get(name, 0) + 1
-            self._forget_adjusted({name})  # what was set with the old value
+        # set with the old value, or its wording given before there was any value
+        self._forget_adjusted({name})
         self._retire(name, value)
         self._generated[name] = value
         self._generated_history.setdefault(name, []).append(value)

@@ -17,7 +17,7 @@ from adb_atlas import Atlas, AtlasConfig
 from adb_atlas.ai.schema import AiAction, InstanceRef
 from adb_atlas.console.app import create_app, parse_generate
 from adb_atlas.console.runner import Console
-from adb_atlas.contract import ResolvableSpec, Secret
+from adb_atlas.contract import MissingVariable, ResolvableSpec, Secret
 from adb_atlas.knowledge.models import AiCall, Policy
 from adb_atlas.knowledge.models import Run as RunRow
 from adb_atlas.testing import FakeNavigator
@@ -396,3 +396,150 @@ def test_console_asks_the_undeclared_birthday_and_goes_on(console, store):
     one.wait_idle(10)
     assert client.get("/api/state").json()["status"] == "done"
     assert device.submitted == (1999, 8, 5)
+
+
+# ---- review of task 23 ------------------------------------------------------------------
+
+
+@pytest.mark.parametrize("value", ["Aug 5 1999", "05/08/1999"])
+def test_display_given_before_the_value_existed_is_asked_again(
+    atlas_factory, store, value
+):
+    # "December" came without a date; the date is created by a later answer
+    device = FakeDatePicker(2016, 3, 10)
+
+    def answer(req):
+        hint = req.hint or ""
+        if any("Merci" in e for e in req.elements):
+            return merci()
+        if hint.startswith("generate"):
+            return page(device, generated={"birthday": value})
+        if "adjust display" in hint:
+            return page(device, *wheels(device, "August"))
+        return page(device, *wheels(device, "December"), goal_reached=True)
+
+    nav = FakeNavigator(answer)
+    play(start(atlas_factory, nav), device.driver(), 150)
+    assert device.submitted == (1999, 8, 5)
+    assert sum("adjust display" in (r.hint or "") for r in nav.requests) == 1
+
+
+def refuse(name, value):
+    """What the prompt asks for a refused text value."""
+    need = MissingVariable(name=name, description="refused")
+    action = AiAction(type="need_variable", missing=need)
+    return resp("Anniversaire", actions=[action]).model_copy(
+        update={"generated": {name: value}}
+    )
+
+
+class Adults(FakeDatePicker):
+    """Refuses a year after 2003."""
+
+    def click(self, x, y):
+        if y < 2100 or self.submitted or self.year <= 2003:
+            super().click(x, y)
+
+
+def test_refused_date_is_replaced(atlas_factory, store):
+    device = Adults(2016, 3, 10)
+
+    def answer(req):
+        if any("Merci" in e for e in req.elements):
+            return merci()
+        now = next((v.value for v in req.variables if v.name == "birthday"), None)
+        if now is None:
+            return page(
+                device,
+                *wheels(device, "December"),
+                generated={"birthday": "Dec 22 2006"},
+                goal_reached=True,
+            )
+        if now.startswith("Dec") and "adjust display" not in (req.hint or ""):
+            return refuse("birthday", "Aug 5 1999")
+        month = "December" if now.startswith("Dec") else "August"
+        return page(device, *wheels(device, month), goal_reached=True)
+
+    run = start(atlas_factory, FakeNavigator(answer))
+    assert play(run, device.driver(), 150)[-1].type == "done"
+    assert device.submitted == (1999, 8, 5)
+    assert run.generated == {"birthday": "Aug 5 1999"}
+
+
+class Names(FakeDatePicker):
+    """The field holds a username; "lea1" is taken."""
+
+    username = "Pseudo"
+
+    def xml(self):
+        return super().xml().replace("March 10, 2016", self.username)
+
+    def send_keys(self, text, clear=False):
+        self.username = text
+
+    def click(self, x, y):
+        if y < 2100 or self.username != "lea1":
+            super().click(x, y)
+
+
+def test_taken_username_is_replaced(atlas_factory, store):
+    device = Names(2016, 3, 10)
+    typed = AiAction(
+        type="type_text", element_index=index(device, "field"), text_template="{pseudo}"
+    )
+
+    def answer(req):
+        if any("Merci" in e for e in req.elements):
+            return merci()
+        now = next((v.value for v in req.variables if v.name == "pseudo"), None)
+        if now is None:
+            return page(device, typed, generated={"pseudo": "lea1"}, goal_reached=True)
+        if now == "lea1":
+            return refuse("pseudo", "zoe2")
+        return page(device, typed, goal_reached=True)
+
+    run = start(atlas_factory, FakeNavigator(answer))
+    assert play(run, device.driver(), 60)[-1].type == "done"
+    assert device.username == "zoe2" and run.generated == {"pseudo": "zoe2"}
+
+
+def typed_answer(device, name):
+    return page(
+        device,
+        AiAction(
+            type="type_text",
+            element_index=index(device, "field"),
+            text_template=f"{{{name}}}",
+        ),
+        goal_reached=True,
+    )
+
+
+@pytest.mark.parametrize("name", ["password", "otp_sms", "otp_email"])
+def test_name_of_a_secret_kind_is_asked_as_that_kind(atlas_factory, store, name):
+    device = FakeDatePicker(2016, 3, 10)  # the field is not flagged as password
+    run = start(atlas_factory, FakeNavigator([typed_answer(device, name)]), generate="")
+    need = run.next_step(device.driver().observe()).missing
+    assert (need.name, need.kind, need.secret) == (name, name, True)
+    run.provide({name: "x1y2z3"})
+    assert isinstance(run._variables[name], Secret)
+    (stored,) = [
+        x["need"] for r in active(store) for x in r if x["type"] == "type_text"
+    ]
+    assert (stored["kind"], stored["secret"]) == (name, True)
+
+
+@pytest.mark.parametrize("kind, asked", [("password", "password"), ("code", "text")])
+@pytest.mark.parametrize("created", [False, True])
+def test_need_stored_for_a_generated_secret(atlas_factory, store, kind, asked, created):
+    device = Names(2016, 3, 10)
+    nav = FakeNavigator([typed_answer(device, "mdp"), merci()])
+    run = start(atlas_factory, nav, generate=f"mdp:{kind}")
+    if created:  # it exists already when the step is learned
+        run._generate_local("mdp")
+    assert play(run, device.driver())[-1].type == "done"
+    # a later run whose caller does not let Atlas create it
+    device = Names(2016, 3, 10)
+    again = start(atlas_factory, FakeNavigator([]), generate="")
+    need = again.next_step(device.driver().observe()).missing
+    assert (need.name, need.kind, need.secret) == ("mdp", asked, True)

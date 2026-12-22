@@ -186,3 +186,22 @@ def test_list_that_is_not_cyclic(atlas_factory, store):
     run = start(atlas_factory, nav, "22/03/1997")
     assert play(run, device.driver(), 150)[-1].type == "done"
     assert device.submitted == (1997, 3, 22) and asked(nav) == []
+
+
+def test_month_not_found_after_a_round_is_not_put_off(atlas_factory, store):
+    device = FakeDatePicker(1997, 12, 10)
+    nav = answering(device, "Mar", "Mars")
+    run = start(atlas_factory, nav, "02/03/1997")
+    play(run, device.driver(), 150)
+    assert nav.requests[-1].hint.startswith("adjust failed: 'Mars' not found")
+    assert len(swipes(device, "month")) <= 13 and device.submitted is None
+    assert swipes(device, "day") == []
+
+
+def test_new_wording_may_be_asked_again_after_its_own_round(atlas_factory, store):
+    # asked once for "Mar"; the page answered again brings another wrong wording
+    device = FakeDatePicker(1997, 12, 10, refusals=1)
+    nav = answering(device, "Mar", "March", "March", order=("month",))
+    run = start(atlas_factory, nav, "10/03/1997")
+    assert play(run, device.driver(), 150)[-1].type == "done"
+    assert device.submitted == (1997, 3, 10) and len(asked(nav)) == 2

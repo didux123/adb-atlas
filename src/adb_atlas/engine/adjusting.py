@@ -294,8 +294,11 @@ class Adjusting:
             decision = state.decider.step()
         if isinstance(decision, Failure):
             following = recipe.steps[recipe.pos + 1 : recipe.pos + 2]
+            # every value was shown: the next adjusts would not bring it
+            rounded = isinstance(state.decider, TextStepper) and state.decider.tour
             if (
                 following
+                and not rounded
                 and following[0].type == "adjust"
                 and recipe.pos not in recipe.adjusts.deferred
             ):
@@ -754,6 +757,7 @@ class Adjusting:
             given, spec.display = spec.display, None
             if normalize(given) != normalize(self._displays.get(key) or ""):
                 self._display_ok.discard(key)
+                self._display_retried.discard(key)
             self._displays[key] = given
             self._display_saw[key] = spec.display_saw
         name, label = (

@@ -4,12 +4,27 @@ from __future__ import annotations
 
 from collections.abc import Sequence
 
-from adb_atlas.contract import MissingVariable
+from adb_atlas.contract import SECRET_KINDS, GenerateSpec, MissingVariable
 from adb_atlas.engine.serve import Fresh, recipe_variables
 from adb_atlas.recipe import RecipeStep
 
 _DATE = {"year", "month", "day"}
 _TIME = {"hour", "minute"}
+
+
+def as_secret_need(need: MissingVariable, spec: GenerateSpec | None) -> MissingVariable:
+    """The need, secret when its name says so (that of a secret kind: "password",
+    "otp_sms"...) or when it is a password or code Atlas was allowed to create."""
+    named = need.name if need.name in SECRET_KINDS else None
+    generated = spec is not None and spec.secret
+    if need.kind == "file" or not (named or generated):
+        return need
+    kind = need.kind
+    if kind == "text" and named:
+        kind = named
+    elif kind == "text" and spec is not None and spec.kind == "password":
+        kind = "password"
+    return need.model_copy(update={"kind": kind, "secret": True})
 
 
 def derived_need(

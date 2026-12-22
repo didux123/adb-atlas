@@ -6,6 +6,7 @@ from typing import TYPE_CHECKING, Literal
 
 from adb_atlas.contract import (
     Action,
+    GenerateSpec,
     MissingVariable,
     ResolvableSpec,
     RunStatus,
@@ -15,6 +16,7 @@ from adb_atlas.contract import (
 )
 from adb_atlas.engine import serve
 from adb_atlas.engine.discover import HISTORY_SIZE
+from adb_atlas.engine.needs import as_secret_need
 from adb_atlas.engine.state import Ledger, ObsContext, Pending, Recipe, Source
 from adb_atlas.knowledge.store import AtlasStore
 from adb_atlas.recipe import RecipeStep
@@ -43,6 +45,7 @@ class Serving:
     _ledger: Ledger
     _content_moved: bool
     _resolvables: dict[str, ResolvableSpec]
+    _generate_specs: dict[str, GenerateSpec]
     _needs: dict[str, tuple[MissingVariable, str | None]]
     _need_resume: str | None
     _kept_screen: int | None
@@ -226,7 +229,10 @@ class Serving:
         if action.type == "need_variable" and action.missing is not None:
             # the caller's declared secrecy/kind wins over the AI's (task 17)
             spec = self._resolvables.get(action.missing.name)
-            action.missing = merge_resolvable(action.missing, spec)
+            action.missing = as_secret_need(
+                merge_resolvable(action.missing, spec),
+                self._generate_specs.get(action.missing.name),
+            )
             ident = ctx.ident if ctx is not None else None
             self._needs[action.missing.name] = (action.missing, ident)
         self._last_row = self._store.add_run_step(

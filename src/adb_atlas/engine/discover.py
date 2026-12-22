@@ -23,7 +23,7 @@ from adb_atlas.contract import (
     VariableValue,
 )
 from adb_atlas.engine import ai_log, serve
-from adb_atlas.engine.needs import derived_need
+from adb_atlas.engine.needs import as_secret_need, derived_need
 from adb_atlas.engine.state import Ledger, ObsContext, Recipe, Resume
 from adb_atlas.instance import (
     InstanceNode,
@@ -107,6 +107,7 @@ class Discovery:
     _entity_vars: tuple[str, ...]
     _resolvables: dict[str, ResolvableSpec]
     _generate_specs: dict[str, GenerateSpec]
+    _generated: dict[str, VariableValue]
     _needs: dict[str, tuple[MissingVariable, str | None]]
     _touched: set[int]
     _steps: int
@@ -294,7 +295,10 @@ class Discovery:
         self, steps: list[RecipeStep], fresh: serve.Fresh, screen_name: str
     ) -> None:
         """Task 23: a step using a variable nobody gave keeps what to ask, from its
-        use (the first such name; `_missing` asks the others alike)."""
+        use (the first such name; `_missing` asks the others alike). So does one
+        using a password or code Atlas created: another run may have to ask it."""
+        secret = {n for n in self._generated if self._generate_specs[n].secret}
+        known = self._variables.keys() - secret
         for step in steps:
             if step.need is not None or step.type == "need_variable":
                 continue
@@ -302,9 +306,12 @@ class Discovery:
             used += placeholders(step.text_template or "")
             if step.adjust is not None:
                 used += placeholders(step.adjust.target_template)
-            name = next((n for n in used if n and n not in self._variables), None)
+            name = next((n for n in used if n and n not in known), None)
             if name is not None:
-                step.need = derived_need(name, steps, fresh, screen_name)
+                need = derived_need(name, steps, fresh, screen_name)
+                if name not in self._resolvables:  # else the caller says what it is
+                    need = as_secret_need(need, self._generate_specs.get(name))
+                step.need = need
 
     def _drop_stale_displays(
         self, resp: NavigatorResponse, steps: list[RecipeStep]
