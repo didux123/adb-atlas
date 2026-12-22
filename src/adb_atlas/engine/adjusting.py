@@ -36,6 +36,7 @@ from adb_atlas.adjust import (
 from adb_atlas.ai.schema import Navigator, NavigatorError
 from adb_atlas.contract import Action, MissingVariable, Target, VariableValue, printable
 from adb_atlas.engine import serve
+from adb_atlas.engine.adjust_refs import MAX_DISPLAY_LEN, resolve_ref
 from adb_atlas.engine.state import ObsContext, Pending, Recipe, Source
 from adb_atlas.knowledge.store import AtlasStore
 from adb_atlas.recipe import AdjustSpec, RecipeStep
@@ -159,10 +160,10 @@ class Adjusting:
             return self._adjust_failed(
                 ctx, recipe, step, "adjust refused: the target is a secret variable"
             )
-        value = serve.resolve_ref(spec.value, ctx.root)
-        control = serve.resolve_ref(spec.control, ctx.root)
-        inc = serve.resolve_ref(spec.inc, ctx.root)
-        dec = serve.resolve_ref(spec.dec, ctx.root)
+        value = resolve_ref(spec.value, ctx.root)
+        control = resolve_ref(spec.control, ctx.root)
+        inc = resolve_ref(spec.inc, ctx.root)
+        dec = resolve_ref(spec.dec, ctx.root)
         buttons = spec.inc is not None and spec.dec is not None
         shown = value_node(value, control)
         if (buttons and (inc is None or dec is None)) or (
@@ -263,7 +264,7 @@ class Adjusting:
         size = ctx.obs.screen_size
         if spec.inc is not None and spec.dec is not None:
             ref = spec.inc if move.sign > 0 else spec.dec
-            node = serve.resolve_ref(ref, ctx.root)
+            node = resolve_ref(ref, ctx.root)
             assert node is not None  # checked by _serve_adjust
             verb, direction = "tap", None
             target = serve.node_target(node, ref.selector, size)
@@ -397,7 +398,7 @@ class Adjusting:
                 ),
                 None,
             )
-            if display is not None and len(display) <= serve.MAX_DISPLAY_LEN:
+            if display is not None and len(display) <= MAX_DISPLAY_LEN:
                 self._log_ai_call(req, resp, "ok", None, step_idx, started)
                 return display
             self._log_ai_call(

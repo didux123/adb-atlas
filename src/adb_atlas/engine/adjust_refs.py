@@ -1,0 +1,117 @@
+"""AI `adjust` answers → recipe steps, and the node references they store (task 22):
+validation of the designated elements and target, building and resolving NodeRefs."""
+
+from __future__ import annotations
+
+from collections.abc import Mapping
+
+from adb_atlas.ai.schema import AiAction
+from adb_atlas.contract import Secret, Selector, VariableValue, printable
+from adb_atlas.engine.state import ObsContext
+from adb_atlas.recipe import AdjustSpec, NodeRef, RecipeStep
+from adb_atlas.screen.parse import UiNode, iter_nodes
+from adb_atlas.screen.selector import build_selector, structural_path
+from adb_atlas.templates import placeholders
+
+MAX_DISPLAY_LEN = 100
+
+
+def node_ref(
+    node: UiNode,
+    root: UiNode,
+    variables: Mapping[str, VariableValue],
+    locale: str | None,
+) -> NodeRef:
+    """An adjust node: its selector without text/description (a wheel's text is
+    its value) and its rank among the nodes that selector matches here."""
+    selector = build_selector(node, variables, locale).model_copy(
+        update={"text": None, "content_desc": None}
+    )
+    matches = ref_matches(selector, root)
+    rank = next((i for i, n in enumerate(matches) if n is node), 0)
+    return NodeRef(selector=selector, rank=rank)
+
+
+def ref_matches(selector: Selector, root: UiNode) -> list[UiNode]:
+    """Nodes with the selector's resource id, structural path and class."""
+    return [
+        n
+        for n in iter_nodes(root)
+        if (not selector.resource_id or n.resource_id == selector.resource_id)
+        and (
+            not selector.structural_path
+            or structural_path(n) == selector.structural_path
+        )
+        and (not selector.class_name or n.class_name == selector.class_name)
+    ]
+
+
+def resolve_ref(ref: NodeRef | None, root: UiNode) -> UiNode | None:
+    if ref is None:
+        return None
+    matches = ref_matches(ref.selector, root)
+    return matches[ref.rank] if ref.rank < len(matches) else None
+
+
+def adjust_error(
+    action: AiAction, variables: Mapping[str, VariableValue]
+) -> str | None:
+    """Why an AI adjust target is refused: it must reference goal variables
+    only, none of them a Secret (its value could not be read or compared
+    without exposing it)."""
+    template = action.target_template or ""
+    names = placeholders(template)
+    if not names or any(name not in variables for name in names):
+        return (
+            "adjust: target_template must reference a goal variable, e.g. "
+            "{birthday} (never a literal value)"
+        )
+    if any(isinstance(variables[name], Secret) for name in names):
+        return "adjust: target_template must not reference a secret variable"
+    if action.display is not None and (
+        not printable(action.display).strip() or len(action.display) > MAX_DISPLAY_LEN
+    ):
+        return f"adjust: display must be 1-{MAX_DISPLAY_LEN} printable characters"
+    return None
+
+
+def adjust_step(
+    action: AiAction, ctx: ObsContext, variables: Mapping[str, VariableValue]
+) -> RecipeStep | str:
+    """An AI adjust action → its recipe step, or an error hint."""
+    error = adjust_error(action, variables)
+    if error is not None:
+        return error
+    refs: dict[str, NodeRef | None] = {}
+    for role, index in (
+        ("value", action.value_index),
+        ("control", action.control_index),
+        ("inc", action.inc_index),
+        ("dec", action.dec_index),
+    ):
+        if index is None:
+            refs[role] = None
+            continue
+        node = ctx.node(index)
+        if node is None:
+            return "invalid element index"
+        if role == "value" and node.editable:
+            return (
+                "adjust: value_index must be a non-editable element showing the "
+                "value (not a text field)"
+            )
+        refs[role] = node_ref(node, ctx.root, variables, ctx.obs.locale)
+    value = refs["value"]
+    assert value is not None  # AiAction requires value_index
+    buttons = refs["inc"] is not None and refs["dec"] is not None
+    spec = AdjustSpec(
+        target_template=(action.target_template or "").strip(),
+        part=action.part or "whole",
+        orientation=action.orientation or "vertical",
+        value=value,
+        control=None if buttons else refs["control"],
+        inc=refs["inc"] if buttons else None,
+        dec=refs["dec"] if buttons else None,
+        display=printable(action.display).strip() if action.display else None,
+    )
+    return RecipeStep(type="adjust", adjust=spec)
