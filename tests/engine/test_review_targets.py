@@ -87,6 +87,27 @@ def test_app_element_still_replays_in_another_language():
     assert action.source == "atlas" and action.type == "tap"
 
 
+def test_framework_id_on_a_full_screen_replays_in_another_language():
+    def settings(labels, locale):
+        rows = "".join(
+            node("TextView", "android:id/title", label, click=True,
+                 b=(0, i * 200, 1080, i * 200 + 150))
+            for i, label in enumerate(labels)
+        )  # fmt: skip
+        return screen(
+            node("FrameLayout", b=(0, 0, 1080, 2400), kids=rows), locale=locale
+        )
+
+    nav = FakeNavigator([resp("Settings", [ai_tap(3)])])
+    atlas = new_atlas(nav)
+    run = atlas.start_run("d", "G", {})
+    step(run, settings(["Wi-Fi", "Display", "Sound"], "en-US"))
+    run.finish("aborted")
+    french = settings(["Wi-Fi", "Affichage", "Son"], "fr-FR")
+    action = atlas.start_run("d", "G", {}).next_step(french)
+    assert action.source == "atlas" and tapped(french, action) == "Son"
+
+
 def picker(first):
     photo = node(
         "ImageView", "icon_thumbnail", desc=first, click=True, b=(0, 200, 300, 500)

@@ -21,7 +21,6 @@ from adb_atlas.engine.state import Ledger, ObsContext, Pending, Recipe, Source
 from adb_atlas.knowledge.store import AtlasStore
 from adb_atlas.recipe import RecipeStep
 from adb_atlas.screen.parse import UiNode
-from adb_atlas.screen.selector import inner_label, structural_path
 
 if TYPE_CHECKING:
     from adb_atlas.atlas import AtlasConfig
@@ -219,7 +218,7 @@ class Serving:
             ctx.ident,
             ctx.state,
             ctx.fields,
-            touched=(structural_path(node), inner_label(node))
+            touched=ctx.touched(node)
             if node is not None and step.type in ("tap", "long_press")
             else None,
         )

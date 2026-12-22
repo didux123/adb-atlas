@@ -392,9 +392,10 @@ class Run(Serving, Adjusting, Discovery, Generation, Queries, Replays, Instances
     def _make_strict(self, pending: Pending) -> None:
         """The step changed its own element's label: replayed only under the label it
         had, in any language, or a run finding it done already would undo it."""
-        assert pending.touched is not None
+        touched = pending.touched
+        assert touched is not None
         for sel in pending.step.selectors:
-            make_strict(sel, pending.touched[1], self._variables)
+            make_strict(sel, touched.label, touched.own_label, self._variables)
         if pending.policy_id is not None:
             stored = serve.redact_step(pending.step, self._masking())
             self._store.mark_strict(pending.policy_id, stored)

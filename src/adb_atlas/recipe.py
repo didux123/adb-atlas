@@ -60,14 +60,19 @@ class RecipeStep(BaseModel):
 
 def step_signatures(step: RecipeStep) -> set[str]:
     """Stable identity of a step for matching an edge against a recipe: action type
-    plus one hash per selector (a merged recipe keeps the old selectors, so sharing
-    one is enough). Without selectors: type plus coordinates/direction/package."""
+    plus one hash per place designated (id and path; sharing one is enough). Labels
+    are left out: a selector's label rules may change after the edge was recorded,
+    and navigation must still recognise a Send button. Without selectors: type plus
+    coordinates/direction/package."""
     if step.selectors:
         return {
             f"{step.type}|"
             + hashlib.sha256(
                 json.dumps(
-                    sel.model_dump(mode="json"), sort_keys=True, ensure_ascii=False
+                    [sel.resource_id, sel.structural_path]
+                    if sel.resource_id or sel.structural_path
+                    else [sel.text, sel.content_desc],
+                    ensure_ascii=False,
                 ).encode()
             ).hexdigest()
             for sel in step.selectors

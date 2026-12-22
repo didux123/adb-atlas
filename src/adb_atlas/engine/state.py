@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import unicodedata
 from dataclasses import dataclass, field
 from typing import Literal
 
@@ -10,7 +11,7 @@ from adb_atlas.instance import InstanceNode
 from adb_atlas.knowledge.store import ScreenRecord
 from adb_atlas.recipe import RecipeStep
 from adb_atlas.screen.fingerprint import Fingerprint
-from adb_atlas.screen.parse import UiNode, iter_nodes
+from adb_atlas.screen.parse import UiNode, interactive_nodes, iter_nodes
 from adb_atlas.screen.selector import inner_label, structural_path
 
 Source = Literal["atlas", "ai"]
@@ -76,6 +77,17 @@ class Resume:
     serve_only: bool = False  # ask: the answer is served, never stored
 
 
+@dataclass(frozen=True)
+class Touched:
+    """The element a tap was served on, and what was shown then (run memory only)."""
+
+    path: str
+    label: str
+    count: int  # interactive elements of the screen under that label
+    own_label: bool  # the label is the element's, not one shown inside it
+    locale: str | None
+
+
 @dataclass
 class Pending:
     """Last served recipe step, learned from at the next observation."""
@@ -88,8 +100,13 @@ class Pending:
     ident: str
     state: str
     fields: str = ""  # editable-field texts hash when served (run memory only)
-    # touched element: (structural path, labels shown in it), run memory only
-    touched: tuple[str, str] | None = None
+    touched: Touched | None = None
+
+
+def _words(label: str) -> str:
+    """The label without digits, spaces and punctuation."""
+    kept = (c for c in label if unicodedata.category(c)[0] not in "NPZC")
+    return "".join(kept).casefold()
 
 
 @dataclass
@@ -120,15 +137,32 @@ class ObsContext:
     def node(self, index: int) -> UiNode | None:
         return next((n for n in iter_nodes(self.root) if n.index == index), None)
 
-    def relabelled(self, touched: tuple[str, str] | None) -> bool:
-        """The touched element is still there, under another label."""
+    def touched(self, node: UiNode) -> Touched:
+        label = inner_label(node)
+        return Touched(
+            path=structural_path(node),
+            label=label,
+            count=self._shown(label),
+            own_label=bool(node.text or node.content_desc),
+            locale=self.obs.locale,
+        )
+
+    def relabelled(self, touched: Touched | None) -> bool:
+        """The touched element is still there, under another label. Not when its old
+        label only moved (a list that reordered), nor when only digits changed (a
+        clock, a counter): the touch may have done nothing."""
         if touched is None:
             return False
-        path, label = touched
         node = next(
-            (n for n in iter_nodes(self.root) if structural_path(n) == path), None
+            (n for n in iter_nodes(self.root) if structural_path(n) == touched.path),
+            None,
         )
-        return node is not None and inner_label(node) != label
+        if node is None or _words(inner_label(node)) == _words(touched.label):
+            return False
+        return self._shown(touched.label) < touched.count
+
+    def _shown(self, label: str) -> int:
+        return sum(inner_label(n) == label for n in interactive_nodes(self.root))
 
 
 class Ledger:

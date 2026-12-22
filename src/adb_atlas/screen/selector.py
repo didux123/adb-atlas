@@ -8,10 +8,9 @@ from adb_atlas.screen.parse import UiNode, iter_nodes, shows_hint
 from adb_atlas.templates import render, templatize
 
 _TEMPLATE = re.compile(r"\{\w+\}")
-# ids shared by every app's dialogs (button1, message...): they say nothing of
-# what the element does, only its label does
-GENERIC_ID_PREFIX = "android:id/"
-_DIALOG_BUTTON = GENERIC_ID_PREFIX + "button"
+# ids shared by the buttons of every app's dialogs (button1, button2...): they say
+# nothing of what the button does, only its label does
+DIALOG_BUTTON = "android:id/button"
 
 
 def _short_class(class_name: str) -> str:
@@ -52,7 +51,7 @@ def build_selector(
     if node.content_desc:
         desc = templatize(node.content_desc, variables)
     named = any(_TEMPLATE.search(v) for v in (text, desc) if v)
-    if positional and not named and not node.resource_id.startswith(_DIALOG_BUTTON):
+    if positional and not named and not node.resource_id.startswith(DIALOG_BUTTON):
         text = desc = None
     return Selector(
         resource_id=node.resource_id or None,
@@ -99,12 +98,20 @@ def inner_label(node: UiNode) -> str:
 
 
 def make_strict(
-    sel: Selector, inner: str, variables: Mapping[str, VariableValue]
+    sel: Selector,
+    label: str,
+    own_label: bool,
+    variables: Mapping[str, VariableValue],
 ) -> None:
-    """From now on `sel` designates its element only under this label."""
+    """From now on `sel` designates its element only under its label: the one it
+    has, else the one shown inside the element (`own_label` False). A selector that
+    already has one keeps it (another language). One without a label for an element
+    that has its own is positional: any label is right, left as it is."""
+    if not sel.text and not sel.content_desc and not sel.inner_text:
+        if own_label:
+            return
+        sel.inner_text = templatize(label, variables) or None
     sel.strict = True
-    if not sel.text and not sel.content_desc:
-        sel.inner_text = templatize(inner, variables) or None
 
 
 def _inner_matches(
@@ -131,7 +138,7 @@ def resolve_selector(
     `strict` (popups and dialogs): the learned label must be the one shown, even
     when the languages differ or are unknown. Two dialogs often share the same
     structure, so another label may mean another action (OK / DELETE). It is
-    implied by a generic `android:id/` id and by `sel.strict`.
+    implied by a standard dialog button id and by `sel.strict`.
     """
     node = _resolve(sel, root, variables, locale, strict)
     if node is None or not _inner_matches(sel, node, variables):
@@ -157,9 +164,7 @@ def _resolve(
     has_text = bool(sel.text or sel.content_desc)
     # same language: a literal text designates that row, never "the first one"
     same_locale = bool(sel.locale) and bool(locale) and sel.locale == locale
-    strict = (
-        strict or sel.strict or (sel.resource_id or "").startswith(GENERIC_ID_PREFIX)
-    )
+    strict = strict or sel.strict or (sel.resource_id or "").startswith(DIALOG_BUTTON)
     if templated:  # templated selectors must verify text at every stage
         check = _text_matches
     elif has_text and (same_locale or strict):

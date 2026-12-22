@@ -30,7 +30,7 @@ from sqlalchemy.engine import make_url
 from sqlalchemy.orm import Session, sessionmaker
 from sqlalchemy.pool import StaticPool
 
-from adb_atlas.contract import DeviceInfo
+from adb_atlas.contract import DeviceInfo, Selector
 from adb_atlas.instance import InstanceNode, NodeLike, merge_nodes, templates_of
 from adb_atlas.knowledge.models import (
     AiCall,
@@ -638,21 +638,27 @@ class AtlasStore:
 
     def mark_strict(self, policy_id: int, step: RecipeStep) -> None:
         """Store that a step's selectors need their exact label (see Selector.strict)."""
-        wanted = {
-            (s.resource_id, s.structural_path): s for s in step.selectors if s.strict
-        }
+
+        def key(sel: Selector) -> tuple[str | None, ...]:
+            return (
+                sel.resource_id,
+                sel.structural_path,
+                sel.locale,
+                sel.text,
+                sel.content_desc,
+            )
+
+        keys = [key(s) for s in step.selectors]
         with self._sessions.begin() as session:
             policy = session.get(Policy, policy_id)
             if policy is None:
                 return
             recipe = [RecipeStep.model_validate(s) for s in policy.recipe]
             for stored in recipe:
-                if stored.type != step.type:
-                    continue
-                for sel in stored.selectors:
-                    known = wanted.get((sel.resource_id, sel.structural_path))
-                    if known is not None:
-                        sel.strict, sel.inner_text = True, known.inner_text
+                if stored.type == step.type and keys == [
+                    key(s) for s in stored.selectors
+                ]:
+                    stored.selectors = [s.model_copy() for s in step.selectors]
             policy.recipe = [s.model_dump(mode="json") for s in recipe]
             policy.updated_at = utcnow()
             self._notify(session, "policy", {"id": policy_id})

@@ -444,18 +444,19 @@ def cap_swipes(
     return steps
 
 
-# selectors kept per step and per language: an element whose label changes at each
+# selectors kept per step, place and language: an element whose label changes at each
 # visit (a date, a counter) must not add one more every time
 MAX_SELECTORS_PER_LOCALE = 3
 
 
 def cap_selectors(selectors: list[Selector]) -> list[Selector]:
-    """The latest MAX_SELECTORS_PER_LOCALE selectors of each language, in order."""
+    """The latest MAX_SELECTORS_PER_LOCALE selectors of each place and language."""
     kept: list[Selector] = []
-    seen: Counter[str | None] = Counter()
+    seen: Counter[tuple[str | None, ...]] = Counter()
     for sel in reversed(selectors):
-        seen[sel.locale] += 1
-        if seen[sel.locale] <= MAX_SELECTORS_PER_LOCALE:
+        place = (sel.resource_id, sel.structural_path, sel.locale)
+        seen[place] += 1
+        if seen[place] <= MAX_SELECTORS_PER_LOCALE:
             kept.append(sel)
     return kept[::-1]
 

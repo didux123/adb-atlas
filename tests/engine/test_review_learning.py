@@ -1,8 +1,10 @@
 """Review I1-I4: effects seen, screens that keep loading, overlays, drift."""
 
+import pytest
 from dumps import OTHER, PKG, index, new_atlas, node, screen, step, tapped
 from helpers import ai_tap, resp
 
+from adb_atlas.ai.schema import AiAction
 from adb_atlas.contract import Observation
 from adb_atlas.engine.observe import MAX_LOADING_WAITS, MAX_UNREADABLE_WAITS
 from adb_atlas.screen.fingerprint import Fingerprint
@@ -79,6 +81,98 @@ def test_label_shown_inside_the_touched_element():
         assert len(nav.requests) - before == asked
     already = atlas.start_run("d", "Follow", {})
     assert already.next_step(compose("Following")).type == "done"
+
+
+def rows(*labels):
+    lines = [
+        node("TextView", "row", label, click=True, b=(0, i * 100, 900, i * 100 + 90))
+        for i, label in enumerate(labels)
+    ]
+    send = node("Button", "send", "Send", click=True, b=(0, 2000, 900, 2100))
+    lst = node("ListView", scrollable="true", b=(0, 0, 1080, 1900), kids="".join(lines))
+    return screen(lst, send)
+
+
+@pytest.mark.parametrize(
+    ("before", "after"),
+    [
+        (("Alice", "Bob"), ("Bob", "Alice")),
+        (("Alice", "Bob"), ("Carol", "Alice")),
+        (("News 0 min", "Bob"), ("News 1 min", "Bob")),
+    ],
+)
+def test_a_list_that_moves_or_ticks_is_not_an_effect(before, after):
+    nav = FakeNavigator(lambda req: resp("Form", [ai_tap(1), ai_tap(3)]))
+    run = new_atlas(nav).start_run("d", "G", {})
+    step(run, rows(*before))
+    step(run, rows(*after))
+    assert nav.requests[-1].hint == "screen unchanged"
+
+
+def test_alternating_languages_settle_on_a_label_shown_inside():
+    def compose(label, locale):
+        inner = node(text=label, b=(10, 110, 190, 190))
+        return screen(
+            node("View", click=True, b=(0, 100, 200, 200), kids=inner),
+            node("Button", "msg", "Message", click=True, b=(300, 100, 500, 200)),
+            node("Button", "more", "More", click=True, b=(600, 100, 800, 200)),
+            locale=locale,
+        )
+
+    def brain(req):
+        if any(f'text="{f}"' in e for e in req.elements for f in FOLLOWING):
+            return resp("Profile", goal_reached=True)
+        return resp("Profile", [ai_tap(0)], goal_reached=True)
+
+    nav = FakeNavigator(brain)
+    atlas = new_atlas(nav)
+    calls = []
+    for before, after, locale in (
+        ("Follow", "Following", "en"),
+        ("Suivre", "Abonné", "fr"),
+    ) * 4:
+        asked = len(nav.requests)
+        run = atlas.start_run("d", "Follow", {})
+        step(run, compose(before, locale))
+        assert step(run, compose(after, locale)).type == "done"
+        calls.append(len(nav.requests) - asked)
+    assert calls[-4:] == [0, 0, 0, 0]
+
+
+@pytest.mark.parametrize(
+    "labels", [["Sending..."], ["Send (0)", "Send (1)", "Send (2)"]]
+)
+def test_navigation_still_refuses_a_send_button_whose_label_changed(labels):
+    def form(label, text="", locale="en-US"):
+        return screen(
+            node("EditText", "body", text, click=True, b=(0, 0, 900, 100)),
+            node("Button", "send", label, click=True, b=(0, 200, 900, 300)),
+            node("Button", "more", "More", click=True, b=(0, 400, 900, 500)),
+            locale=locale,
+        )
+
+    def brain(req):
+        if any('id="z"' in e for e in req.elements):
+            return resp("Sent", [ai_tap(1)])
+        typing = AiAction(type="type_text", element_index=0, text_template="{m}")
+        return resp("Form", [typing, ai_tap(1)])
+
+    atlas = new_atlas(FakeNavigator(brain))
+    given = {"m": "hello"}
+    run = atlas.start_run("d", "Post", given)
+    step(run, form("Send"))
+    step(run, form("Send", "hello"))
+    sent = step(run, OTHER).screen_id
+    run.finish("aborted")
+    for label in labels:
+        run = atlas.start_run("d", "Post", given)
+        step(run, form(label if len(labels) > 1 else "Send"))
+        step(run, form(label if len(labels) > 1 else "Send", "hello"))
+        step(run, form(label if len(labels) > 1 else "Sending...", "hello"))
+        step(run, OTHER)
+        run.finish("aborted")
+    action = atlas.navigate("d", sent).next_step(form("Send", "hello"))
+    assert action.type == "failed"
 
 
 def test_same_label_is_still_a_failure():
