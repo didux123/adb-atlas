@@ -181,7 +181,8 @@ class NavigatorResponse(BaseModel):
         default={},
         description="Values you create for generatable TEXT variables, by name "
         '(e.g. {"username": "lea_martin_93"}): only when a field needs one that '
-        "has no value yet, or to replace a refused one. Never for password/code.",
+        "has no value yet, or to replace a refused one (with a need_variable action "
+        "of that name). Never for password/code.",
     )
 
     @field_validator("screen_instance", mode="before")

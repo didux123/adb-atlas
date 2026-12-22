@@ -94,3 +94,10 @@ def test_generated_text_value_is_sent_back_as_a_text_variable():
         generatable=SPECS,
     )
     assert "username (text): bob_42" in json.dumps(user_text(req), ensure_ascii=False)
+
+
+def test_prompt_refused_value_needs_both_the_need_and_the_new_value():
+    prompt = " ".join(system_prompt().split())
+    rule = prompt.split("If a value was refused")[1].split("Hint")[0]
+    assert "need_variable with that name" in rule
+    assert 'plus the new value in "generated"' in rule

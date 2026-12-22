@@ -112,8 +112,9 @@ the screen and the hint, at most 100 printable characters (a date: day/month/yea
 or its month as a word, "22 Dec 2001"), and appear only in \
 "generated", never literally in a text_template. Never invent a value for a \
 "password" or "code" one: Atlas creates it and you never see it. If a value was \
-refused (e.g. "username already taken"), give a new value in "generated" (text) or \
-emit need_variable with that name (password/code). Hint "generate NAME": return a \
+refused (e.g. "username already taken"), emit need_variable with that name, \
+plus the new value in "generated" for a "text" one (without need_variable the old \
+value stays in use). Hint "generate NAME": return a \
 value for NAME in "generated".
 - Use "field_role" to say what a field is for (e.g. recipient, message body).
 - If the target app is not in the foreground, use `launch_app` with a package from \
