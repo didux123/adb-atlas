@@ -398,3 +398,55 @@ def test_swipe_inside_target_bounds(fake_device):
     x1, y1, x2, y2 = call[1:5]
     assert x1 == x2 == 560
     assert 1015 < y2 < y1 < 1281  # finger moves up, inside the picker column
+
+
+# ---- after a swipe, the texts settle too (task 22, fix round 1) ---------------------
+
+
+def _rolling(values):
+    a = read_fixture("conversation_empty.xml")
+    head, tail = a.rsplit("</hierarchy>", 1)
+    return [
+        f'{head}<node class="android.widget.TextView" text="{v}" '
+        f'bounds="[0,0][10,10]" /></hierarchy>{tail}'
+        for v in values
+    ]
+
+
+def _clocked(dev):
+    now = [0.0]
+
+    def sleep(s):
+        now[0] += s
+
+    return AdbDriver("s", device=dev, sleep=sleep, clock=lambda: now[0]), now
+
+
+def _swipe():
+    return Action(type="swipe", direction="up", source="atlas")
+
+
+def test_observe_after_a_swipe_waits_for_the_texts():
+    dumps = _rolling([2008, 2007, 2006, 2005, 2005])
+    drv, _ = _clocked(FakeDevice(dumps=dumps))
+    drv.execute(_swipe())
+    assert drv.observe().ui_dump == dumps[-1]
+
+
+def test_observe_after_a_swipe_on_a_live_feed_is_capped():
+    drv, now = _clocked(FakeDevice(dumps=_rolling(range(100))))
+    drv.execute(_swipe())
+    drv.observe()
+    assert 1.2 <= now[0] <= 1.8
+
+
+def test_texts_are_not_waited_for_without_a_swipe():
+    dev = FakeDevice(dumps=_rolling(range(100)))
+    drv, now = _clocked(dev)
+    drv.observe()
+    assert now[0] == 0.3  # structure stable at once
+    drv.execute(_swipe())
+    drv.observe()
+    before = now[0]
+    drv.observe()  # only the observation right after the swipe
+    assert round(now[0] - before, 3) == 0.3

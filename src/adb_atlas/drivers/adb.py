@@ -15,7 +15,7 @@ from typing import Any
 
 from adb_atlas.contract import Action, AppInfo, DeviceInfo, Observation, Outcome
 from adb_atlas.screen.fingerprint import compute_fingerprint
-from adb_atlas.screen.parse import InvalidDump, local_state, parse_dump
+from adb_atlas.screen.parse import InvalidDump, iter_nodes, local_state, parse_dump
 from adb_atlas.screen.selector import resolve_selector
 
 REMOTE_DIR = "/sdcard/Pictures/AdbAtlas"
@@ -24,6 +24,9 @@ INJECT_REFUSED = (
     "input injection refused by the phone "
     "(MIUI: enable 'USB debugging (Security settings)')"
 )
+# after a swipe, how long observe() waits at most for the texts to stop changing (a
+# wheel or list still rolling); a live feed never stops, so well below its timeout
+TEXT_SETTLE = 1.5
 _PNG_MAGIC = b"\x89PNG\r\n\x1a\n"
 _VERSION = re.compile(r"versionName=(\S+)")
 # "package/activity" lines of `cmd package query-activities --brief`; anything else
@@ -67,6 +70,7 @@ class AdbDriver:
         self._sleep = sleep
         self._clock = clock
         self._versions: dict[str, str | None] = {}
+        self._swiped = False  # nothing observed since the last swipe
 
     @property
     def device(self) -> Any:
@@ -102,14 +106,19 @@ class AdbDriver:
             return ""
 
     def _stable_key(
-        self, xml: str, package: str, activity: str | None, size
+        self, xml: str, package: str, activity: str | None, size, texts: bool = False
     ) -> tuple | None:
+        """What must stop changing: structure and local state, plus with `texts`
+        every text and description shown."""
         try:
             root = parse_dump(xml)
         except InvalidDump:
             return None  # not stable yet
         fp = compute_fingerprint(root, package, activity, size)
-        return (fp.key, local_state(root))
+        key = (fp.key, local_state(root))
+        if texts:
+            return (*key, tuple((n.text, n.content_desc) for n in iter_nodes(root)))
+        return key
 
     def _app_version(self, package: str) -> str | None:
         if package not in self._versions:
@@ -189,18 +198,27 @@ class AdbDriver:
     def observe(self, settle_timeout: float = 5.0) -> Observation:
         d = self.device
         size = tuple(d.window_size())
-        deadline = self._clock() + settle_timeout
+        start = self._clock()
+        deadline = start + settle_timeout
+        swiped, self._swiped = self._swiped, False
         previous: tuple | None = None
         while True:
             xml = d.dump_hierarchy()
             current = d.app_current()
             package = current.get("package") or ""
             activity = current.get("activity")
-            key = self._stable_key(xml, package, activity, size)
+            key = self._stable_key(xml, package, activity, size, texts=swiped)
             if key is not None and key == previous:
                 break
+            now = self._clock()
+            if swiped and now >= start + TEXT_SETTLE:
+                swiped = False  # texts never settle (live feed): structure only
+                stable = key is not None and previous is not None
+                if stable and key[:2] == previous[:2]:
+                    break
+                key = key[:2] if key is not None else None
             previous = key
-            if self._clock() >= deadline:
+            if now >= deadline:
                 break
             self._sleep(0.3)
         shot = self._png(d.screenshot())
@@ -330,6 +348,7 @@ class AdbDriver:
         elif a.type == "swipe":
             if a.direction is None:
                 raise ValueError("swipe: no direction")
+            self._swiped = True
             self._swipe(a.direction, a.target.bounds if a.target else None)
         elif a.type in ("back", "home"):
             d.press(a.type)
