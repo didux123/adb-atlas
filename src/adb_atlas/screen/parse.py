@@ -202,6 +202,20 @@ def is_loading(root: UiNode) -> bool:
     return len(static) < 2
 
 
+# a window covering less than this part of the screen is a dialog
+_DIALOG_AREA = 0.8
+
+
+def is_dialog(root: UiNode, screen_size: tuple[int, int]) -> bool:
+    """The dump is a window smaller than the screen. False without bounds."""
+    boxes = [n.bounds for n in root.children if _has_area(n)]
+    if not boxes:
+        return False
+    width = max(b[2] for b in boxes) - min(b[0] for b in boxes)
+    height = max(b[3] for b in boxes) - min(b[1] for b in boxes)
+    return width * height < _DIALOG_AREA * screen_size[0] * screen_size[1]
+
+
 def _short_class(class_name: str) -> str:
     return class_name.rsplit(".", 1)[-1]
 

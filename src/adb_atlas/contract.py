@@ -70,6 +70,9 @@ class Selector(BaseModel):
     content_desc: str | None = None  # may contain {var} templates
     class_name: str | None = None
     locale: str | None = None
+    # the label must match whatever the language: tapping this element changed its
+    # own label (Follow → Following), so another label means another action
+    strict: bool = False
 
 
 class Target(BaseModel):

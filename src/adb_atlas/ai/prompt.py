@@ -23,7 +23,7 @@ validates or leaves the screen (e.g. Send, Next). Do not plan beyond this screen
 NEVER write a variable's value literally. Secret variables are referenced only by name \
 (e.g. {{code}}); you never see their value.
 - To send a file/photo: use "push_file" (with "file_var" naming a file variable) BEFORE \
-opening a media picker, then pick the first item shown in the picker.
+opening a media picker, then pick the first item shown in the picker, with "positional" true.
 - If a required field has no matching variable (a verification code sent by email \
 or SMS, a password, a choice only the user can make...), use "need_variable" with \
 "missing" instead of inventing a value; the caller supplies it, possibly after \
@@ -116,6 +116,10 @@ refused (e.g. "username already taken"), emit need_variable with that name, \
 plus the new value in "generated" for a "text" one (without need_variable the old \
 value stays in use). Hint "generate NAME": return a \
 value for NAME in "generated".
+- Set "positional" to true when you mean the element by its place and its text or \
+description will be different next time (the first photo of a picker labelled with its \
+date, a tab labelled with an unread counter). Never for a button whose label says what \
+it does, nor for a person, a conversation or a search result.
 - Use "field_role" to say what a field is for (e.g. recipient, message body).
 - If the target app is not in the foreground, use `launch_app` with a package from \
 Installed apps; never search the home screen/app drawer for an app icon; a package \

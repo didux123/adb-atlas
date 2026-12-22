@@ -77,6 +77,12 @@ class AiAction(BaseModel):
     missing: MissingVariable | None = None
     field_role: str | None = None
     query: QueryKind | None = None
+    positional: bool = Field(
+        default=False,
+        description="the element_index element is meant by its place, not by its "
+        "label, which changes at each visit (first photo of a picker, a tab with "
+        "an unread counter).",
+    )
     # adjust (task 22): set a wheel / picker / +- stepper to a goal variable
     control_index: int | None = Field(
         default=None,

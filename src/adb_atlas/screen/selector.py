@@ -8,6 +8,10 @@ from adb_atlas.screen.parse import UiNode, iter_nodes, shows_hint
 from adb_atlas.templates import render, templatize
 
 _TEMPLATE = re.compile(r"\{\w+\}")
+# ids shared by every app's dialogs (button1, message...): they say nothing of
+# what the element does, only its label does
+GENERIC_ID_PREFIX = "android:id/"
+_DIALOG_BUTTON = GENERIC_ID_PREFIX + "button"
 
 
 def _short_class(class_name: str) -> str:
@@ -33,17 +37,28 @@ def structural_path(node: UiNode) -> str:
 
 
 def build_selector(
-    node: UiNode, variables: Mapping[str, VariableValue], locale: str | None
+    node: UiNode,
+    variables: Mapping[str, VariableValue],
+    locale: str | None,
+    *,
+    positional: bool = False,
 ) -> Selector:
+    """`positional`: the element is meant by its place (first photo of a picker),
+    its label changes: not kept. Ignored for a dialog button and for a label naming
+    a variable: there the label says what the element is."""
+    text = desc = None
+    if node.text and not shows_hint(node):
+        text = templatize(node.text, variables)
+    if node.content_desc:
+        desc = templatize(node.content_desc, variables)
+    named = any(_TEMPLATE.search(v) for v in (text, desc) if v)
+    if positional and not named and not node.resource_id.startswith(_DIALOG_BUTTON):
+        text = desc = None
     return Selector(
         resource_id=node.resource_id or None,
         structural_path=structural_path(node),
-        text=templatize(node.text, variables)
-        if node.text and not shows_hint(node)
-        else None,
-        content_desc=templatize(node.content_desc, variables)
-        if node.content_desc
-        else None,
+        text=text,
+        content_desc=desc,
         class_name=node.class_name or None,
         locale=locale,
     )
@@ -79,8 +94,16 @@ def resolve_selector(
     root: UiNode,
     variables: Mapping[str, VariableValue],
     locale: str | None,
+    *,
+    strict: bool = False,
 ) -> UiNode | None:
-    """Find the node a selector designates, or None. Never raises."""
+    """Find the node a selector designates, or None. Never raises.
+
+    `strict` (popups and dialogs): the learned label must be the one shown, even
+    when the languages differ or are unknown. Two dialogs often share the same
+    structure, so another label may mean another action (OK / DELETE). It is
+    implied by a generic `android:id/` id and by `sel.strict`.
+    """
     nodes = list(iter_nodes(root))
     templated = any(_TEMPLATE.search(v) for v in (sel.text, sel.content_desc) if v)
     try:
@@ -92,9 +115,12 @@ def resolve_selector(
     has_text = bool(sel.text or sel.content_desc)
     # same language: a literal text designates that row, never "the first one"
     same_locale = bool(sel.locale) and bool(locale) and sel.locale == locale
+    strict = (
+        strict or sel.strict or (sel.resource_id or "").startswith(GENERIC_ID_PREFIX)
+    )
     if templated:  # templated selectors must verify text at every stage
         check = _text_matches
-    elif has_text and same_locale:
+    elif has_text and (same_locale or strict):
         check = _label_matches
     else:
         check = None

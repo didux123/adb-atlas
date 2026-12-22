@@ -6,6 +6,7 @@ import io
 import json
 import os
 import re
+from collections import Counter
 from collections.abc import Callable, Collection, Mapping, Sequence
 from typing import Any
 
@@ -26,7 +27,7 @@ from adb_atlas.engine.state import ObsContext, Source
 from adb_atlas.knowledge.store import PolicyRecord
 from adb_atlas.recipe import RecipeStep
 from adb_atlas.screen.fingerprint import Fingerprint, compute_fingerprint
-from adb_atlas.screen.parse import UiNode, compact_elements
+from adb_atlas.screen.parse import UiNode, compact_elements, is_dialog
 from adb_atlas.screen.selector import (
     build_selector,
     resolve_selector,
@@ -238,8 +239,10 @@ def resolve_first(
     ctx: ObsContext,
     variables: Mapping[str, VariableValue],
 ) -> tuple[Selector, UiNode] | None:
+    obstacle = ctx.screen is not None and ctx.screen.is_obstacle
+    strict = obstacle or is_dialog(ctx.root, ctx.obs.screen_size)
     for sel in selectors:
-        node = resolve_selector(sel, ctx.root, variables, ctx.obs.locale)
+        node = resolve_selector(sel, ctx.root, variables, ctx.obs.locale, strict=strict)
         if node is not None:
             return sel, node
     return None
@@ -304,10 +307,15 @@ def to_recipe_step(
     node: UiNode | None,
     variables: Mapping[str, VariableValue],
     locale: str | None,
+    *,
+    positional: bool = False,
 ) -> RecipeStep:
+    selectors = []
+    if node is not None:
+        selectors = [build_selector(node, variables, locale, positional=positional)]
     return RecipeStep(
         type=action.type,
-        selectors=[build_selector(node, variables, locale)] if node else [],
+        selectors=selectors,
         rel_point=None if node else action.rel_point,
         text_template=action.text_template,
         direction=action.direction,
@@ -346,7 +354,10 @@ def convert_response(
             node = ctx.node(action.element_index)
             if node is None:
                 return "invalid element index"
-        step = to_recipe_step(action, node, variables, ctx.obs.locale)
+        positional = action.positional and not resp.is_obstacle
+        step = to_recipe_step(
+            action, node, variables, ctx.obs.locale, positional=positional
+        )
         if node is not None:
             fresh[pos] = (node, step.selectors[0])
         steps.append(step)
@@ -421,6 +432,22 @@ def cap_swipes(
     return steps
 
 
+# selectors kept per step and per language: an element whose label changes at each
+# visit (a date, a counter) must not add one more every time
+MAX_SELECTORS_PER_LOCALE = 3
+
+
+def cap_selectors(selectors: list[Selector]) -> list[Selector]:
+    """The latest MAX_SELECTORS_PER_LOCALE selectors of each language, in order."""
+    kept: list[Selector] = []
+    seen: Counter[str | None] = Counter()
+    for sel in reversed(selectors):
+        seen[sel.locale] += 1
+        if seen[sel.locale] <= MAX_SELECTORS_PER_LOCALE:
+            kept.append(sel)
+    return kept[::-1]
+
+
 def merge_selectors(
     old: list[RecipeStep], new: list[RecipeStep], offset: int
 ) -> list[RecipeStep]:
@@ -431,6 +458,7 @@ def merge_selectors(
         for sel in fresh.selectors:
             if sel not in target.selectors:
                 target.selectors.append(sel)
+        target.selectors = cap_selectors(target.selectors)
         if target.need is None and fresh.need is not None:
             target.need = fresh.need
         if fresh.adjust is not None:  # the AI just designated its nodes again
