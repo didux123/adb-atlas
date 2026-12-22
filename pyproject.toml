@@ -10,6 +10,15 @@ authors = [
     { name = "maxence", email = "93718278+didux123@users.noreply.github.com" }
 ]
 requires-python = ">=3.12"
+classifiers = [
+    "Development Status :: 4 - Beta",
+    "Intended Audience :: Developers",
+    "Operating System :: OS Independent",
+    "Programming Language :: Python :: 3.12",
+    "Programming Language :: Python :: 3.13",
+    "Topic :: Software Development :: Testing",
+    "Typing :: Typed",
+]
 dependencies = [
     "alembic>=1.20.1",
     "fastapi>=0.168.3",
@@ -28,6 +37,7 @@ dependencies = [
 
 [project.urls]
 Repository = "https://github.com/didux123/adb-atlas"
+Issues = "https://github.com/didux123/adb-atlas/issues"
 Documentation = "https://github.com/didux123/adb-atlas/blob/main/docs/reference.md"
 
 [build-system]

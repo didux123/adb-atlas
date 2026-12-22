@@ -1,15 +1,15 @@
-<p align="center"><img src="docs/assets/hero-en.png" alt="ADB Atlas: a map of an app's screens, with one learned path highlighted from the home feed to a published post" width="100%"></p>
+<p align="center"><img src="https://raw.githubusercontent.com/didux123/adb-atlas/main/docs/assets/hero-en.png" alt="ADB Atlas: a map of an app's screens, with one learned path highlighted from the home feed to a published post" width="100%"></p>
 
 <h1 align="center">ADB Atlas: Android automation with any LLM</h1>
 
-<p align="center"><b>English</b> · <a href="README.fr.md">Français</a></p>
+<p align="center"><b>English</b> · <a href="https://github.com/didux123/adb-atlas/blob/main/README.fr.md">Français</a></p>
 
 <p align="center">
   <img src="https://img.shields.io/badge/python-3.12+-3776ab?logo=python&logoColor=white" alt="Python 3.12+">
   <img src="https://img.shields.io/badge/android-UI%20Automator-3ddc84?logo=android&logoColor=white" alt="Android, UI Automator">
 </p>
 
-<p align="center"><img src="docs/assets/llms-en.svg" alt="Works with any LLM: Mistral, Gemini, OpenAI, Claude, Ollama, DeepSeek, Qwen, Grok, Groq, OpenRouter" width="100%"></p>
+<p align="center"><img src="https://raw.githubusercontent.com/didux123/adb-atlas/main/docs/assets/llms-en.svg" alt="Works with any LLM: Mistral, Gemini, OpenAI, Claude, Ollama, DeepSeek, Qwen, Grok, Groq, OpenRouter" width="100%"></p>
 
 ADB Atlas is an **LLM-agnostic** Python library, an AI agent brain for Android apps driven over ADB and UI Automator. It tells your automation **what to do next**. You give it a goal in plain words and the current screen. It answers with one action: tap here, type this, swipe up.
 
@@ -20,9 +20,11 @@ The first time it meets a screen, it asks an AI. When the action works, it remem
 - **Any LLM, cloud or local.** Switch with one setting; what was learned stays valid.
 - **Works across languages.** Screens are recognised by their structure, not by the text on them.
 
+<p align="center"><img src="https://raw.githubusercontent.com/didux123/adb-atlas/main/docs/assets/demo.gif" alt="Two real runs side by side. First run: 17.4 seconds and 4 AI calls to send a message. Second run, another contact and message: 6.9 seconds and 0 AI calls." width="100%"></p>
+
 ## How it works
 
-<p align="center"><img src="docs/assets/how-it-works-en.svg" alt="Your tool sends the screen. If Atlas knows it, it replays the learned recipe; if not, it asks the AI. Your tool runs the action, and Atlas remembers what worked, until the goal is done." width="100%"></p>
+<p align="center"><img src="https://raw.githubusercontent.com/didux123/adb-atlas/main/docs/assets/how-it-works-en.svg" alt="Your tool sends the screen. If Atlas knows it, it replays the learned recipe; if not, it asks the AI. Your tool runs the action, and Atlas remembers what worked, until the goal is done." width="100%"></p>
 
 Atlas never touches the phone itself. Your tool stays in control of every action, and can refuse any of them.
 
@@ -109,8 +111,8 @@ Atlas decides when the goal is reached. Your tool only loops until `done` or `fa
 
 The live page shows the map of each app, every run, and each question asked to the AI. Below, the second phone reuses what the first one learned: **0 AI calls**.
 
-<p align="center"><img src="docs/assets/web-runs.png" alt="Run list: three goals learned on phone-1 with 4 to 5 AI calls each, then the first one replayed on phone-2 with 0 AI calls" width="90%"></p>
-<p align="center"><img src="docs/assets/web-atlas.png" alt="Screen tree of the demo app, from the home feed down to the final screen of each goal" width="60%"></p>
+<p align="center"><img src="https://raw.githubusercontent.com/didux123/adb-atlas/main/docs/assets/web-runs.png" alt="Run list: three goals learned on phone-1 with 4 to 5 AI calls each, then the first one replayed on phone-2 with 0 AI calls" width="90%"></p>
+<p align="center"><img src="https://raw.githubusercontent.com/didux123/adb-atlas/main/docs/assets/web-atlas.png" alt="Screen tree of the demo app, from the home feed down to the final screen of each goal" width="60%"></p>
 
 <sub>Screens on this page come from a fictional app and a scripted AI. The web page is in French for now.</sub>
 
@@ -126,7 +128,7 @@ The live page shows the map of each app, every run, and each question asked to t
 | **Several phones** | One shared atlas: what one phone learns, all of them know. |
 | **Date wheels** | Sets them by measuring, not by guessing. |
 
-<p align="center"><img src="docs/assets/wheel-en.svg" alt="Setting a year wheel: try one swipe, compute how many remain, then read every wheel again" width="100%"></p>
+<p align="center"><img src="https://raw.githubusercontent.com/didux123/adb-atlas/main/docs/assets/wheel-en.svg" alt="Setting a year wheel: try one swipe, compute how many remain, then read every wheel again" width="100%"></p>
 
 ## Is it for you?
 
@@ -146,9 +148,9 @@ It is not a full device farm or a test framework: it decides, your tool acts. It
 
 ## Documentation
 
-- [Full reference](docs/reference.md): every action, option and limit
-- [Design notes](docs/superpowers/specs/2026-12-21-adb-atlas-design.md) (in French)
-- [Checklist for testing on your phone](docs/e2e-checklist.md)
+- [Full reference](https://github.com/didux123/adb-atlas/blob/main/docs/reference.md): every action, option and limit
+- [Design notes](https://github.com/didux123/adb-atlas/blob/main/docs/superpowers/specs/2026-12-21-adb-atlas-design.md) (in French)
+- [Checklist for testing on your phone](https://github.com/didux123/adb-atlas/blob/main/docs/e2e-checklist.md)
 
 ## Development
 
@@ -160,10 +162,10 @@ uv run ruff check .
 
 Tests need neither a phone nor an AI key. The PostgreSQL ones are skipped unless `ATLAS_TEST_PG_URL` is set.
 
-[`lab/`](lab/README.md) holds a small Android app with the situations met in real apps (popups, lists, switches, forms, menus, photo picker). It checks on an emulator what Atlas really touches.
+[`lab/`](https://github.com/didux123/adb-atlas/blob/main/lab/README.md) holds a small Android app with the situations met in real apps (popups, lists, switches, forms, menus, photo picker). It checks on an emulator what Atlas really touches.
 
 ## License
 
-[MIT](LICENSE)
+[MIT](https://github.com/didux123/adb-atlas/blob/main/LICENSE)
 
 Product names and logos belong to their owners and only show compatibility. Logos from [lobe-icons](https://github.com/lobehub/lobe-icons) (MIT).

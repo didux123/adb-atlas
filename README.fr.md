@@ -20,6 +20,8 @@ La première fois qu'elle voit un écran, elle demande à une IA. Quand l'action
 - **N'importe quel LLM, en ligne ou local.** Un seul réglage pour en changer ; ce qui est appris reste valable.
 - **Indépendant de la langue.** Les écrans sont reconnus à leur structure, pas au texte affiché.
 
+<p align="center"><img src="docs/assets/demo.gif" alt="Deux vraies exécutions côte à côte. La première : 17,4 secondes et 4 appels à l'IA pour envoyer un message. La seconde, autre contact et autre message : 6,9 secondes et 0 appel à l'IA." width="100%"></p>
+
 ## Comment ça marche
 
 <p align="center"><img src="docs/assets/how-it-works-fr.svg" alt="Votre outil envoie l'écran. Si Atlas le connaît, il rejoue la recette apprise ; sinon, il demande à l'IA. Votre outil exécute l'action et Atlas retient ce qui a marché, jusqu'à ce que le but soit atteint." width="100%"></p>
