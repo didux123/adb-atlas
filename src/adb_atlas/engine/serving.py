@@ -59,7 +59,6 @@ class Serving:
             fresh: serve.Fresh | None,
         ) -> Action: ...
         def _forget_kept(self) -> None: ...
-        def _cross_kept(self) -> None: ...
         def _mark_served(self, recipe: Recipe) -> None: ...
         def _ensure_generated(self, ctx: ObsContext, names: set[str]) -> None: ...
         def _note_typed(self, ctx: ObsContext, template: str | None) -> None: ...
@@ -190,11 +189,12 @@ class Serving:
         except KeyError as exc:  # template names a variable the caller did not give
             return self._ask_missing(ctx, step, exc.args[0], source)
         self._emit(action, ctx, policy_id=recipe.policy_id, pos=pos, step=step)
-        if recipe.scope == "goal" and step.type != "need_variable":  # task 22
-            if ctx.screen.id != self._kept_screen:
-                self._forget_kept()  # the goal goes on elsewhere
-            else:
-                self._cross_kept()
+        if (
+            recipe.scope == "goal"
+            and step.type != "need_variable"
+            and ctx.screen.id != self._kept_screen
+        ):
+            self._forget_kept()  # the goal goes on elsewhere (task 22)
         if step.type == "type_text":
             self._note_typed(ctx, step.text_template)
         assert self._last_row is not None

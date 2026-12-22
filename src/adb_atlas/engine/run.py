@@ -179,6 +179,7 @@ class Run(Serving, Adjusting, Discovery, Generation, Queries, Replays, Instances
         self._kept: dict[tuple[str, str], KeptAdjust] = {}
         self._kept_screen: int | None = None
         self._kept_lost: dict[tuple[str, str], int] = {}
+        self._kept_failed: dict[tuple[str, str], RecipeStep] = {}
         self._kept_left = False  # another goal step made that screen change
 
     # ---- public API ------------------------------------------------------------------
@@ -351,6 +352,9 @@ class Run(Serving, Adjusting, Discovery, Generation, Queries, Replays, Instances
         moved = ctx.ident != pending.ident or ctx.state != pending.state
         if pending.scope == "goal" and pending.step.type != "adjust":
             self._kept_left = ctx.ident != pending.ident
+            here = ctx.screen_id == self._kept_screen  # not a popup, elsewhere...
+            if (here and (moved or typed)) or self._before_adjust():
+                self._cross_kept()
         if moved or exempt or typed:
             self._ledger.mark(pending)
             self._transition_from = (pending.screen_id, pending.step)
@@ -362,6 +366,16 @@ class Run(Serving, Adjusting, Discovery, Generation, Queries, Replays, Instances
         self._fail_policy(pending.policy_id)
         self._recipe = None
         return "screen unchanged"
+
+    def _before_adjust(self) -> bool:
+        """The step just executed comes right before an adjust in its recipe: a tab
+        or field to select, even when the dump does not show it did anything."""
+        recipe = self._recipe
+        return (
+            recipe is not None
+            and recipe.pos < len(recipe.steps)
+            and recipe.steps[recipe.pos].type == "adjust"
+        )
 
     def _record_transition(self, to_screen: int) -> None:
         if self._transition_from is None:

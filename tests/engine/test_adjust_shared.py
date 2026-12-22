@@ -321,3 +321,146 @@ def test_corrected_mapping_through_another_node(atlas_factory, store, other):
     assert actions[-1].type == "done" and len(actions) < 35
     assert device.submitted == (2010, 5, 29)
     assert recipes(store)[0] == ["{expiry}", "{expiry}", "tap"]
+
+
+# ---- fix round 5 ----------------------------------------------------------------------
+
+
+class Future(FakeDatePicker):
+    """Refuses a year before `least`, silently or with a message."""
+
+    least, message, refused = 2020, False, False
+
+    def xml(self):
+        xml = super().xml()
+        if self.submitted or not (self.refused and self.message):
+            return xml
+        error = _n("TextView", (100, 1800, 980, 1900), rid="err", text="Date refusée")
+        return xml.replace("</node></hierarchy>", error + "</node></hierarchy>")
+
+    def click(self, x, y):
+        if y >= SUBMIT[1] and not self.submitted and self.year < self.least:
+            self.refused = True
+            return
+        super().click(x, y)
+
+
+CARD = "Carte {birthday} {expiry}"
+
+
+@pytest.mark.parametrize("message", [False, True])
+@pytest.mark.parametrize("least", [2020, 1900])
+def test_mapping_corrected_after_a_refused_submit_is_learned(
+    atlas_factory, store, least, message
+):
+    def dates(device, template):
+        return [adjust(device, p, target_template=template) for p in ("year", "day")]
+
+    device = Future(2016, 3, 10)
+    device.message = message
+    nav = answers(device, dates(device, "{birthday}"), [dates(device, "{expiry}")])
+    values = {"birthday": "13/03/2012", "expiry": "17/03/2025"}
+    assert go(atlas_factory, nav, device, CARD, values).type == "done"
+    assert device.submitted == (2025, 3, 17)
+    for day, year in ((20, 2024), (21, 2023)):
+        again = Future(2016, 3, 10)
+        again.least, again.message = least, message
+        nav = FakeNavigator([])
+        values = {"birthday": f"0{day - 15}/03/2014", "expiry": f"{day}/03/{year}"}
+        assert go(atlas_factory, nav, again, CARD, values).type == "done"
+        assert again.submitted == (year, 3, day) and nav.requests == []
+
+
+def test_control_set_after_another_step_of_the_answer_is_a_reuse(atlas_factory, store):
+    # [start, day a, submit] refused, then [end, day b, submit]
+    device = Tabs(refusals=1)
+    steps = both_days(device)
+    nav = answers(device, steps[:2], [steps[2:]])
+    assert go(atlas_factory, nav, device, TABS_GOAL, TABS).type == "done"
+    assert device.submitted == ((2023, 3, 13), (2023, 3, 17))
+    assert ["tap", "{b}", "tap"] not in recipes(store)
+
+
+class PlainTabs(Tabs):
+    """The dump does not say which tab is selected."""
+
+    def xml(self):
+        return super().xml().replace(' selected="true"', ' selected="false"')
+
+
+def test_tabs_not_shown_as_selected(atlas_factory, store):
+    device = PlainTabs()
+    device.tab = "start"
+    whole = both_days(device)
+    nav = answers(device, whole[1:], [whole[3:]])
+    go(atlas_factory, nav, device, TABS_GOAL, TABS)
+    assert device.submitted == ((2023, 3, 13), (2023, 3, 17))
+    assert ["{b}", "tap"] not in recipes(store)
+
+
+@pytest.mark.parametrize("failing", ["day", "month"])
+@pytest.mark.parametrize("later", ["submit", "others"])
+def test_failed_adjust_given_up_is_never_learned_without_it(
+    atlas_factory, store, failing, later
+):
+    device = FakeDatePicker(2023, 3, 10, stuck={failing})
+    first = [adjust(device, "day"), adjust(device, "month", display="May")]
+    others = [a for a in first if a.part != failing] if later == "others" else []
+    nav = answers(device, first, [others])
+    go(atlas_factory, nav, device, GOAL, {"birthday": "13/05/2023"})
+    assert recipes(store) == [["{birthday}", "{birthday}", "tap"]]
+    again = FakeDatePicker(2023, 3, 10)
+    nav = FakeNavigator(
+        lambda r: (
+            page(again, adjust(again, "month", display="August"))
+            if "adjust display" in (r.hint or "")
+            else stop()
+        )
+    )
+    go(atlas_factory, nav, again, GOAL, {"birthday": "20/08/2023"})
+    assert again.submitted in (None, (2023, 8, 20))
+
+
+def test_failed_adjust_then_another_tab_is_not_learned(atlas_factory, store):
+    device = Tabs()
+    steps = both_days(device)
+    nav = answers(device, steps, [steps[2:]])
+    go(atlas_factory, nav, device, TABS_GOAL, TABS, (1, "day"))
+    assert ["tap", "{b}", "tap"] not in recipes(store)
+
+
+def test_failed_adjust_replaced_by_typing_is_learned(atlas_factory, store):
+    class Typed(FakeDatePicker):
+        def send_keys(self, text, clear=False):
+            super().send_keys(text, clear)
+            self.year, self.month, self.day = 2023, 3, 13
+
+    device = Typed(2023, 3, 10, stuck={"day"})
+    typed = AiAction(
+        type="type_text",
+        element_index=index(device, "field"),
+        text_template="{birthday}",
+    )
+    nav = answers(device, [adjust(device, "day")], [[typed]])
+    go(atlas_factory, nav, device, GOAL, {"birthday": "13/03/2023"})
+    assert device.submitted == (2023, 3, 13)
+    assert recipes(store) == [["type_text", "tap"]]
+
+
+def test_first_tab_never_put_back_on_the_second(atlas_factory, store):
+    # [start, day a, end, submit] refused, then [submit]: the end stays as it was
+    device = Tabs(refusals=1)
+    nav = answers(device, both_days(device)[:3], [[]])
+    assert go(atlas_factory, nav, device, TABS_GOAL, TABS).type == "done"
+    assert device.submitted == ((2023, 3, 13), (2023, 3, 10))
+    assert recipes(store) == [["tap", "{a}", "tap", "tap"]]
+
+
+def test_adjust_put_back_without_its_tab_is_not_learned(atlas_factory, store):
+    # [start, day a, submit] refused, then [submit]: [day a, submit] is right now,
+    # not in a run where the other tab is selected first
+    device = Tabs(refusals=1)
+    nav = answers(device, both_days(device)[:2], [[]])
+    assert go(atlas_factory, nav, device, TABS_GOAL, TABS).type == "done"
+    assert device.submitted == ((2023, 3, 13), (2023, 3, 10))
+    assert recipes(store) == [["tap", "{a}", "tap"]]

@@ -514,7 +514,7 @@ def test_day_kept_when_a_repair_replaces_the_recipe(atlas_factory, store):
     run._recipe.steps[1].adjust.control.rank = 9  # the month wheel is not found
     play(run, drv, 150)
     assert device.submitted == (2023, 3, 31)
-    assert stored_parts(store) == ["day", "tap"]
+    assert stored_parts(store) == ["day", "month", "tap"]
 
 
 class Revisited(FakeDatePicker):

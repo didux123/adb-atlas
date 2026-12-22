@@ -19,7 +19,8 @@ recipe that replaces this one, even after a submit without effect, starts with t
 One control may serve for two values (start / end tabs sharing the wheels): an adjust
 kept before another step is not put back once an adjust was served after that step,
 nor taken for corrected when its control is set again; a recipe that does not set it
-itself is then served without being stored (_kept_lost).
+itself is then served without being stored (_kept_lost). So is one that leaves out an
+adjust that failed (_kept_failed): it would submit whatever the control shows.
 
 Every failure (value unchanged both ways, oscillation, too many actions, value
 unreadable, no display) is handed back to the AI with a hint, the recipe's policy
@@ -141,7 +142,9 @@ class KeptAdjust:
 
     step: RecipeStep
     put_off: bool
-    crossed: bool = False  # another goal step was served on this screen after it
+    # its recipe did something else first (a tab to select, another field)
+    led: bool = False
+    crossed: bool = False  # another goal step changed this screen after it
 
 
 class Adjusting:
@@ -173,6 +176,8 @@ class Adjusting:
     # crossed adjusts no longer kept, for this screen visit, and how many adjusts
     # of that key a recipe needs to be stored
     _kept_lost: dict[tuple[str, str], int]
+    # adjusts that failed (or whose control was not found) in this screen visit
+    _kept_failed: dict[tuple[str, str], RecipeStep]
 
     if TYPE_CHECKING:
 
@@ -242,7 +247,7 @@ class Adjusting:
             not buttons and control is None
         ):
             self._adjust, self._adjust_idle = None, self._adjust_idle + 1
-            self._kept.pop((spec.target_template, spec.part), None)
+            self._give_up(recipe, step)
             return self._repair(ctx)  # "selector not found", as for any step
         if shown is not None and shown.password:
             return self._adjust_failed(
@@ -546,7 +551,7 @@ class Adjusting:
         self._displays.pop(key, None)  # maybe the display was wrong: asked again
         self._display_ok.discard(key)
         if not keep:  # the AI decides again on this one
-            self._kept.pop((spec.target_template, spec.part), None)
+            self._give_up(recipe, step)
         reason = f"{reason} ({part_name(spec)} of {spec.target_template})"
         for kept in self._kept.values():
             if kept.put_off and kept.step.adjust is not None:
@@ -576,21 +581,62 @@ class Adjusting:
         self, ctx: ObsContext, recipe: Recipe, step: RecipeStep, *, put_off: bool
     ) -> None:
         assert step.adjust is not None
-        spec = step.adjust
+        self._visit_kept(recipe)
+        key = (step.adjust.target_template, step.adjust.part)
+        old = self._kept.get(key)
+        led = any(s.adjust is None for s in recipe.steps[: recipe.pos])
+        led = led or (old is not None and old.step is step and old.led)
+        self._drop_same_control(ctx, [step])
+        self._kept[key] = KeptAdjust(step, put_off, led)
+        if not put_off:
+            done = recipe.steps[: recipe.pos + 1]
+            for key, failed in list(self._kept_failed.items()):
+                if self._sets(ctx, done, failed):
+                    del self._kept_failed[key]
+
+    def _visit_kept(self, recipe: Recipe) -> None:
         if self._kept_screen != recipe.screen_id:
             self._forget_kept()
             self._kept_screen = recipe.screen_id
         self._kept_left = False
-        self._drop_same_control(ctx, [step])
-        self._kept[(spec.target_template, spec.part)] = KeptAdjust(step, put_off)
 
     def _forget_kept(self) -> None:
         self._kept.clear()
         self._kept_lost.clear()
+        self._kept_failed.clear()
+
+    def _give_up(self, recipe: Recipe, step: RecipeStep) -> None:
+        """An adjust that failed: the AI decides again on this one."""
+        assert step.adjust is not None
+        self._visit_kept(recipe)
+        key = (step.adjust.target_template, step.adjust.part)
+        self._kept.pop(key, None)
+        self._kept_failed[key] = step
+
+    @staticmethod
+    def _sets(ctx: ObsContext, steps: list[RecipeStep], failed: RecipeStep) -> bool:
+        """`steps` do what a failed adjust had to: the same part of the variable, the
+        same control before any other step (corrected mapping; later, it may be
+        another tab's), or its variable used otherwise (typed)."""
+        spec = failed.adjust
+        assert spec is not None
+        names = serve.recipe_variables([failed])
+        other = False
+        for step in steps:
+            if step.adjust is None:
+                other = True
+                if not names.isdisjoint(serve.recipe_variables([step])):
+                    return True
+            elif (step.adjust.target_template, step.adjust.part) == (
+                spec.target_template,
+                spec.part,
+            ) or (not other and same_control(spec, step.adjust, ctx)):
+                return True
+        return False
 
     def _cross_kept(self) -> None:
-        """Another goal step is served on the screen of the kept adjusts: it may
-        change what their controls act on (a tab, a selected field)."""
+        """Another goal step changed the screen of the kept adjusts: it may have
+        changed what their controls act on (a tab, a selected field)."""
         for kept in self._kept.values():
             kept.crossed = True
 
@@ -611,25 +657,39 @@ class Adjusting:
 
     def _drop_same_control(self, ctx: ObsContext, steps: list[RecipeStep]) -> None:
         """Forget the kept adjusts of a control that `steps` set: the last
-        mapping wins (two of them would undo each other). A crossed one may have
-        set another value with this control: remembered as lost."""
-        specs = [s.adjust for s in steps if s.adjust is not None]
+        mapping wins (two of them would undo each other). When `steps` do something
+        else first, or did (crossed), it may have set another value with this
+        control: remembered as lost."""
         for key, kept in list(self._kept.items()):
             old = kept.step.adjust
-            if old is None or not any(same_control(old, s, ctx) for s in specs):
+            first = next(
+                (
+                    i
+                    for i, s in enumerate(steps)
+                    if old and s.adjust and same_control(old, s.adjust, ctx)
+                ),
+                None,
+            )
+            if first is None:
                 continue
             del self._kept[key]
-            if kept.crossed:
+            if kept.crossed or any(s.adjust is None for s in steps[:first]):
                 self._kept_lost.setdefault(key, 1)
 
     def _kept_adjusts(
         self, ctx: ObsContext, screen_id: int, steps: list[RecipeStep]
     ) -> tuple[list[RecipeStep], bool]:
         """The kept adjusts a recipe starting on this screen does not repeat, and
-        whether the recipe still lacks some: their control is out of sight, or was
-        reused for another value (lost)."""
+        whether the recipe still lacks some: their control is out of sight, may act
+        on something else since another step (lost), needs a step it does not have
+        (led), or they failed."""
         if self._kept_screen != screen_id:
             self._forget_kept()
+        for key, kept in list(self._kept.items()):
+            if kept.crossed:
+                del self._kept[key]
+                self._kept_lost.setdefault(key, 1)
+        failed = any(not self._sets(ctx, steps, f) for f in self._kept_failed.values())
         self._drop_same_control(ctx, steps)
         given = Counter(
             (s.adjust.target_template, s.adjust.part) for s in steps if s.adjust
@@ -644,7 +704,8 @@ class Adjusting:
             (s.adjust.target_template, s.adjust.part) for s in shown if s.adjust
         )
         lost = any(given[key] < needed for key, needed in self._kept_lost.items())
-        return shown, lost or len(shown) < len(missing)
+        led = any(kept.led and kept.step in shown for kept in self._kept.values())
+        return shown, lost or failed or led or len(shown) < len(missing)
 
     def _leave_kept(self, ctx: ObsContext) -> None:
         """Once another goal step led to a screen that is no obstacle, the kept
