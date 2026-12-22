@@ -155,6 +155,7 @@ class Run(Serving, Adjusting, Discovery, Generation, Queries, Replays, Instances
         self._expected_policy: int | None = None  # its completes_goal is on trial
         # its instance templates: the terminal counts only with the instance shown
         self._expected_instance: tuple[InstanceNode, ...] = ()
+        self._reworded = False  # the last step changed a text of the same screen
         self._content: str | None = None  # previous observation's scroll_content
         self._content_moved = False
         self._held_transition: tuple[int, RecipeStep] | None = None
@@ -350,13 +351,17 @@ class Run(Serving, Adjusting, Discovery, Generation, Queries, Replays, Instances
             and ctx.state == pending.state
             and ctx.relabelled(pending.touched)
         )
+        # a title or a message changed, the structure did not (next page of a tour)
+        reworded = pending is not None and ctx.texts != pending.texts
         queried, self._queried = self._queried, False
+        self._reworded = reworded or (queried and self._reworded)
         if (
             ctx.ident == self._ident
             and ctx.state == self._state
             and not self._content_moved
             and not typed
             and not relabelled
+            and not reworded
         ):
             if not queried:  # a query never changes the screen: not a loop
                 self._streak += 1
@@ -377,7 +382,7 @@ class Run(Serving, Adjusting, Discovery, Generation, Queries, Replays, Instances
                 self._cross_kept()
         if relabelled:
             self._make_strict(pending)
-        if moved or exempt or typed or relabelled:
+        if moved or exempt or typed or relabelled or reworded:
             self._ledger.mark(pending)
             self._transition_from = (pending.screen_id, pending.step)
             if ctx.screen is not None:

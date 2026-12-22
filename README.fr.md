@@ -1,5 +1,7 @@
 <p align="center"><img src="docs/assets/hero-fr.png" alt="ADB Atlas : la carte des écrans d'une app, avec un chemin appris mis en avant, de l'accueil au post publié" width="100%"></p>
 
+<h1 align="center">ADB Atlas : automatiser Android avec n'importe quel LLM</h1>
+
 <p align="center"><a href="README.md">English</a> · <b>Français</b></p>
 
 <p align="center">
@@ -126,6 +128,14 @@ La page en direct montre la carte de chaque app, toutes les exécutions et chaqu
 
 <p align="center"><img src="docs/assets/wheel-fr.svg" alt="Réglage d'une roue d'années : essayer un swipe, calculer combien il en reste, puis relire toutes les roues" width="100%"></p>
 
+## Est-ce pour vous ?
+
+- **Vous automatisez ou testez des apps Android**, et vos scripts cassent dès qu'un bouton bouge.
+- **Vous pilotez déjà un téléphone avec une IA**, et vous payez les mêmes décisions à chaque fois. Atlas demande une fois, puis rejoue.
+- **Vous avez plusieurs téléphones**, et ce que l'un apprend doit servir aux autres.
+
+Ce n'est ni une ferme de téléphones ni un framework de test : il décide, votre outil agit. Il marche sur téléphone et sur émulateur, sans root et sans rien ajouter à l'app.
+
 ## Avant de l'utiliser
 
 - **Atlas ne juge pas si une action est risquée.** Si votre outil ne doit pas envoyer, payer ou supprimer sans accord, bloquez l'action de votre côté et appelez `run.finish("aborted")`.
@@ -149,6 +159,8 @@ uv run ruff check .
 ```
 
 Les tests ne demandent ni téléphone ni clé d'IA. Ceux de PostgreSQL sont sautés sans `ATLAS_TEST_PG_URL`.
+
+[`lab/`](lab/README.md) contient une petite app Android avec les situations des vraies apps (popups, listes, interrupteurs, formulaires, menus, choix de photo). Elle vérifie sur un émulateur ce qu'Atlas touche vraiment.
 
 ## Licence
 

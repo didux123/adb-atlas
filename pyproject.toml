@@ -1,7 +1,8 @@
 [project]
 name = "adb-atlas"
 version = "0.1.0"
-description = "Navigation brain (atlas of screens) for ADB-driven Android automation"
+description = "AI agent library for Android automation over ADB: any LLM finds the path once, then it replays without AI"
+keywords = ["android", "adb", "automation", "uiautomator", "llm", "ai-agent", "mobile-testing"]
 readme = "README.md"
 license = "MIT"
 license-files = ["LICENSE"]
@@ -24,6 +25,10 @@ dependencies = [
     "uiautomator2>=3.15.1",
     "uvicorn>=0.58.0",
 ]
+
+[project.urls]
+Repository = "https://github.com/didux123/adb-atlas"
+Documentation = "https://github.com/didux123/adb-atlas/blob/main/docs/reference.md"
 
 [build-system]
 requires = ["uv_build>=0.8.22,<0.9.0"]

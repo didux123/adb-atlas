@@ -8,3 +8,8 @@ __pycache__/
 dist/
 .env.*
 !.env.example
+
+# lab app (tests on a real device)
+lab/build/
+lab/debug.keystore
+lab/*.db

@@ -647,6 +647,9 @@ class AtlasStore:
                 sel.text,
                 sel.content_desc,
                 sel.row_text,
+                sel.within,
+                sel.question,
+                sel.checked,
             )
 
         keys = [key(s) for s in step.selectors]

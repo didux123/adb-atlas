@@ -1,10 +1,18 @@
 """Build selectors from nodes and resolve them on later (possibly foreign) screens."""
 
+import hashlib
 import re
 from collections.abc import Mapping
 
 from adb_atlas.contract import Selector, VariableValue
-from adb_atlas.screen.parse import UiNode, iter_nodes, shows_hint
+from adb_atlas.screen.parse import (
+    LIST_VIEW,
+    UiNode,
+    is_dialog,
+    iter_nodes,
+    shows_hint,
+    words,
+)
 from adb_atlas.templates import render, templatize
 
 _TEMPLATE = re.compile(r"\{\w+\}")
@@ -12,6 +20,13 @@ _RANK = re.compile(r"\[\d+\]")
 # ids shared by the buttons of every app's dialogs (button1, button2...): they say
 # nothing of what the button does, only its label does
 DIALOG_BUTTON = "android:id/button"
+# ids telling a popup drawn inside a full window
+_POPUP = re.compile(r"dialog|modal|alert|popup|bottom_?sheet", re.IGNORECASE)
+_POPUP_BUTTON = re.compile(
+    r"^android:id/button\d|(positive|negative|neutral)_?button", re.IGNORECASE
+)
+_FRAME = 0.8  # of the screen
+_LIST = re.compile(r"RecyclerView|ListView|GridView|Picker")
 
 
 def _short_class(class_name: str) -> str:
@@ -46,18 +61,49 @@ def row_label(node: UiNode) -> str:
 
 
 def is_row(node: UiNode) -> bool:
-    """An element of a scrolling list that only its rank tells from the others: no
+    """An element of a list that only its rank tells from the others: no
     id, or one that several share."""
     if node.scrollable or node.editable:
         return False
     area = node.parent
-    while area is not None and not area.scrollable:
+    while area is not None and not (
+        area.scrollable or LIST_VIEW.search(area.class_name)
+    ):
         area = area.parent
     if area is None:
         return False
     if not node.resource_id:
         return True
     return sum(n.resource_id == node.resource_id for n in iter_nodes(area)) > 1
+
+
+def _look(node: UiNode) -> tuple[str, ...]:
+    return (
+        node.resource_id,
+        node.class_name,
+        _norm(node.text),
+        _norm(node.content_desc),
+        _shape(structural_path(node)),
+    )
+
+
+def row_of(node: UiNode, root: UiNode) -> str:
+    """For a control repeated on the screen (same id, label and structure), the
+    first text shown around it and not around the others; "" when it is alone."""
+    look = _look(node)
+    twins = [n for n in iter_nodes(root) if _look(n) == look]
+    if node.editable or len(twins) < 2:
+        return ""
+    row, found = node, ""
+    while row.parent is not None:
+        row = row.parent
+        inside = list(iter_nodes(row))
+        if sum(any(t is n for n in inside) for t in twins) > 1:
+            break
+        own = {id(node), *(id(n) for n in iter_nodes(node))}
+        texts = [n.text for n in inside if id(n) not in own and not n.editable]
+        found = next((" ".join(t.split()) for t in texts if words(t)), found)
+    return found
 
 
 def _shape(path: str) -> str:
@@ -88,6 +134,38 @@ def _find_row(
     return found[0] if found else None
 
 
+def _find_within(
+    sel: Selector, root: UiNode, variables: Mapping[str, VariableValue]
+) -> UiNode | None:
+    """The look-alike control of the learned row; between several, the one at the
+    learned place, else None."""
+    try:
+        wanted = _norm(render(sel.within or "", variables))
+        text, desc = _rendered(sel, variables)
+    except KeyError:
+        return None
+    shape = _shape(sel.structural_path or "")
+    alike = [
+        n
+        for n in iter_nodes(root)
+        if (n.resource_id or None) == sel.resource_id
+        and (n.class_name or None) == sel.class_name
+        and _text_matches(n, text, desc)
+        and _shape(structural_path(n)) == shape
+    ]
+    if len(alike) == 1:  # the only row left: its text is anywhere around
+        above = alike[0].parent
+        while above is not None:
+            if any(_norm(n.text) == wanted for n in iter_nodes(above)):
+                return alike[0]
+            above = above.parent
+        return None
+    found = [n for n in alike if _norm(row_of(n, root)) == wanted]
+    if len(found) > 1:
+        found = [n for n in found if structural_path(n) == sel.structural_path]
+    return found[0] if found else None
+
+
 def build_selector(
     node: UiNode,
     variables: Mapping[str, VariableValue],
@@ -111,7 +189,12 @@ def build_selector(
     if placed:
         text = desc = None
         row = ""
+    root = node
+    while root.parent is not None:
+        root = root.parent
+    within = "" if row or placed else templatize(row_of(node, root), variables)
     return Selector(
+        within=within or None,
         resource_id=node.resource_id or None,
         structural_path=structural_path(node),
         text=text,
@@ -121,6 +204,85 @@ def build_selector(
         row_text=row or None,
         positional=placed,
     )
+
+
+def _answers(node: UiNode) -> bool:
+    """A button with a written label (OK, Allow...): what it does depends on the
+    message. An icon or a cross only closes."""
+    if node.editable:
+        return False
+    return any(len(words(n.text)) > 1 for n in (node, *iter_nodes(node)))
+
+
+def _message(box: UiNode, node: UiNode) -> list[str]:
+    """Texts of `box` outside its other controls, lists and fields."""
+    around = set()
+    cur: UiNode | None = node.parent
+    while cur is not None:
+        around.add(id(cur))
+        cur = cur.parent
+    out: list[str] = []
+
+    def walk(n: UiNode) -> None:
+        for child in n.children:
+            control = child.clickable or child.editable or child.checkable
+            if child is node or (control and id(child) not in around):
+                continue
+            if _LIST.search(child.class_name):
+                continue
+            if words(child.text):
+                out.append(child.text)
+            walk(child)
+
+    walk(box)
+    return out
+
+
+def question(
+    node: UiNode,
+    root: UiNode,
+    variables: Mapping[str, VariableValue],
+    screen_size: tuple[int, int],
+    *,
+    popup: bool,
+) -> str:
+    """Hash of the message a popup's button answers; "" when `node` is not one.
+    `popup`: the screen is known to be one, else its window or ids must tell. Digits
+    (a countdown) and variables' values are left out."""
+    if not _answers(node):
+        return ""
+    above: list[UiNode] = []
+    cur = node.parent
+    while cur is not None:
+        above.append(cur)
+        cur = cur.parent
+    marked = [n for n in above if _POPUP.search(n.resource_id.rsplit("/", 1)[-1])]
+    named = bool(_POPUP_BUTTON.search(node.resource_id))
+    if not (popup or named or marked or is_dialog(root, screen_size)):
+        return ""
+    # the widest frame smaller than the screen, else the nearest with a message
+    frames = [
+        n for n in above if 0 < _area(n) < _FRAME * screen_size[0] * screen_size[1]
+    ]
+    for box in (*frames[::-1][:1], *marked, *above):
+        texts = _message(box, node)
+        if texts:
+            said = "|".join(words(templatize(t, variables)) for t in texts)
+            return hashlib.sha256(said.encode()).hexdigest()[:16]
+    return ""
+
+
+def _area(node: UiNode) -> int:
+    if node.bounds is None:
+        return 0
+    x1, y1, x2, y2 = node.bounds
+    return max(x2 - x1, 0) * max(y2 - y1, 0)
+
+
+def switch_state(node: UiNode) -> bool | None:
+    """Checked or not, for a switch or an element holding exactly one."""
+    boxes = [n for n in (node, *iter_nodes(node)) if n.checkable]
+    return boxes[0].checked if len({id(n) for n in boxes}) == 1 else None
 
 
 def _norm(value: str) -> str:
@@ -202,9 +364,13 @@ def resolve_selector(
     """
     if sel.row_text:
         node = _find_row(sel, root, variables)
+    elif sel.within:
+        node = _find_within(sel, root, variables)
     else:
         node = _resolve(sel, root, variables, locale, strict)
     if node is None or not _inner_matches(sel, node, variables):
+        return None
+    if sel.checked is not None and switch_state(node) is not (sel.checked):
         return None
     bare = not (sel.text or sel.content_desc or sel.inner_text or sel.row_text)
     if bare and not sel.positional and is_row(node) and row_label(node):

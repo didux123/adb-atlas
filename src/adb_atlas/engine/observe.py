@@ -12,6 +12,7 @@ from adb_atlas.knowledge.store import AtlasStore
 from adb_atlas.screen.parse import (
     InvalidDump,
     field_texts,
+    fixed_texts,
     is_loading,
     local_state,
     parse_dump,
@@ -85,4 +86,5 @@ def observe(
         state=local_state(root),
         content=scroll_content(root),
         fields=field_texts(root),
+        texts=fixed_texts(root),
     )

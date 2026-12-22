@@ -7,6 +7,7 @@ from sqlalchemy import text
 
 from adb_atlas import Observation, Outcome, Secret
 from adb_atlas.ai.schema import AiAction
+from adb_atlas.engine.discover import REWORDED_HINT
 from adb_atlas.knowledge.models import Base
 from adb_atlas.testing import FakeNavigator
 
@@ -195,7 +196,7 @@ def test_recipe_extended_on_same_screen_then_replayed(atlas_factory, store):
     r1.report(Outcome(ok=True))
     tap = r1.next_step(search_obs("Paul", "Paul"))  # same screen, field filled
     assert tap.type == "tap" and tap.source == "ai"
-    assert nav.requests[-1].hint == "recipe finished, screen unchanged — what next?"
+    assert nav.requests[-1].hint == REWORDED_HINT  # its texts changed
     [policy] = _policies(store, typed.screen_id)
     assert [s["type"] for s in policy["recipe"]] == ["type_text", "tap"]
     assert policy["recipe"][1]["selectors"][0]["text"] == "{contact}"

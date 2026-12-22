@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import hashlib
 import re
+import unicodedata
 import xml.etree.ElementTree as ET
 from collections import Counter
 from collections.abc import Callable, Iterator
@@ -187,6 +188,33 @@ def scroll_content(root: UiNode) -> str:
     return hashlib.sha1("\n".join(texts).encode()).hexdigest()
 
 
+LIST_VIEW = re.compile(r"RecyclerView|ListView|GridView")
+
+
+def fixed_texts(root: UiNode) -> frozenset[str]:
+    """Texts shown outside lists and fields, digits left out (a clock, a counter).
+
+    Ephemeral progress signal for a run (a title or a step that changed while the
+    structure did not). It reflects user content, so it must never be stored.
+    """
+    out: set[str] = set()
+
+    def walk(n: UiNode) -> None:
+        for child in n.children:
+            if (
+                child.scrollable
+                or child.editable
+                or child.package == SYSTEMUI_PACKAGE
+                or LIST_VIEW.search(child.class_name)
+            ):
+                continue
+            out.add(words(child.text))
+            walk(child)
+
+    walk(root)
+    return frozenset(out)
+
+
 def _has_area(n: UiNode) -> bool:
     x1, y1, x2, y2 = n.bounds
     return x2 > x1 and y2 > y1
@@ -214,6 +242,12 @@ def is_dialog(root: UiNode, screen_size: tuple[int, int]) -> bool:
     width = max(b[2] for b in boxes) - min(b[0] for b in boxes)
     height = max(b[3] for b in boxes) - min(b[1] for b in boxes)
     return width * height < _DIALOG_AREA * screen_size[0] * screen_size[1]
+
+
+def words(label: str) -> str:
+    """A label without digits, spaces and punctuation."""
+    kept = (c for c in label if unicodedata.category(c)[0] not in "NPZC")
+    return "".join(kept).casefold()
 
 
 def _short_class(class_name: str) -> str:

@@ -10,7 +10,7 @@ from adb_atlas.engine import serve
 from adb_atlas.knowledge.models import Policy, Screen, Transition
 from adb_atlas.recipe import RecipeStep
 from adb_atlas.screen.parse import iter_nodes, parse_dump
-from adb_atlas.screen.selector import build_selector
+from adb_atlas.screen.selector import build_selector, question
 from adb_atlas.testing import FakeNavigator
 
 MESSAGING = "com.google.android.apps.messaging"
@@ -51,7 +51,9 @@ def register(store, key: str, *, is_obstacle: bool = False) -> int:
 def tap_on(key: str, rid: str) -> RecipeStep:
     root = parse_dump(read_fixture(FIXTURE[key]))
     node = next(n for n in iter_nodes(root) if n.resource_id.endswith(rid))
-    return RecipeStep(type="tap", selectors=[build_selector(node, {}, None)])
+    selector = build_selector(node, {}, None)
+    selector.question = question(node, root, {}, o(key).screen_size, popup=True)
+    return RecipeStep(type="tap", selectors=[selector])
 
 
 def nav_atlas(store, **config) -> tuple[Atlas, FakeNavigator]:

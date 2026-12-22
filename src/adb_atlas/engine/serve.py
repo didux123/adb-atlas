@@ -30,7 +30,10 @@ from adb_atlas.screen.fingerprint import Fingerprint, compute_fingerprint
 from adb_atlas.screen.parse import UiNode, compact_elements, is_dialog
 from adb_atlas.screen.selector import (
     build_selector,
+    question,
     resolve_selector,
+    row_of,
+    switch_state,
 )
 from adb_atlas.templates import render
 
@@ -113,7 +116,7 @@ def _redact_selector(
     regenerated password still shown in a field) is not templatized, so masked."""
     if not selector:
         return
-    for key in ("text", "content_desc", "inner_text", "row_text"):
+    for key in ("text", "content_desc", "inner_text", "row_text", "within"):
         if selector.get(key):
             selector[key] = redact(selector[key])
 
@@ -196,6 +199,7 @@ def recipe_variables(steps: list[RecipeStep]) -> set[str]:
         values = [step.text_template]
         for sel in step.selectors:
             values += [sel.text, sel.content_desc, sel.inner_text, sel.row_text]
+            values.append(sel.within)
         for value in values:
             if value:
                 names.update(_PLACEHOLDER.findall(value))
@@ -252,11 +256,26 @@ def resolve_first(
     variables: Mapping[str, VariableValue],
 ) -> tuple[Selector, UiNode] | None:
     obstacle = ctx.screen is not None and ctx.screen.is_obstacle
-    strict = obstacle or is_dialog(ctx.root, ctx.obs.screen_size)
+    window = is_dialog(ctx.root, ctx.obs.screen_size)
+    strict = obstacle or window
     for sel in selectors:
         node = resolve_selector(sel, ctx.root, variables, ctx.obs.locale, strict=strict)
-        if node is not None:
-            return sel, node
+        if node is None:
+            continue
+        if sel.question is None and not sel.positional:
+            # learned before `checked` and `within`: the AI says once which one is right
+            if switch_state(node) is not None:
+                continue
+            if not sel.within and not sel.row_text and row_of(node, ctx.root):
+                continue
+        if sel.question != "":  # None: learned before this rule, checked by the AI once
+            popup = obstacle or bool(sel.question)
+            asked = question(
+                node, ctx.root, variables, ctx.obs.screen_size, popup=popup
+            )
+            if asked != (sel.question or ""):
+                continue
+        return sel, node
     return None
 
 
@@ -354,6 +373,8 @@ def convert_response(
         return "no action"
     steps: list[RecipeStep] = []
     fresh: Fresh = {}
+    # a popup where a value is set (a date) shows it: not a question
+    values = any(action.type == "adjust" for action in resp.actions)
     for pos, action in enumerate(resp.actions):
         if action.type == "adjust":
             adjusted = adjust_step(action, ctx, variables, secrets)
@@ -371,11 +392,39 @@ def convert_response(
             action, node, variables, ctx.obs.locale, positional=positional
         )
         if node is not None:
-            fresh[pos] = (node, step.selectors[0])
+            sel = step.selectors[0]
+            sel.question = ""
+            if step.type == "tap":
+                sel.checked = switch_state(node)
+            if step.type in ("tap", "long_press") and not values:
+                sel.question = question(
+                    node,
+                    ctx.root,
+                    variables,
+                    ctx.obs.screen_size,
+                    popup=resp.is_obstacle,
+                )
+            fresh[pos] = (node, sel)
         steps.append(step)
     steps = cap_swipes(steps)  # task 21: the AI re-observes after 3 swipes
     fresh = {pos: f for pos, f in fresh.items() if pos < len(steps)}
     return steps, fresh
+
+
+def new_question(old: list[RecipeStep], new: list[RecipeStep]) -> bool:
+    """`new` answers a popup message that `old` has no answer for. Not another
+    button for the same message: the popup may be gone, the page under it tapped."""
+    known = {
+        (sel.question, sel.text if sel.question is None else None)
+        for step in old
+        for sel in step.selectors
+    }
+    return all(
+        (sel.question, None) not in known
+        and (bool(sel.question) or (None, sel.text) in known)
+        for step in new
+        for sel in step.selectors
+    )
 
 
 def merge_offset(
@@ -447,6 +496,8 @@ def cap_swipes(
 # selectors kept per step, place and language: an element whose label changes at each
 # visit (a date, a counter) must not add one more every time
 MAX_SELECTORS_PER_LOCALE = 3
+# messages one popup button may answer
+MAX_QUESTIONS = 20
 
 
 def cap_selectors(selectors: list[Selector]) -> list[Selector]:
@@ -455,8 +506,9 @@ def cap_selectors(selectors: list[Selector]) -> list[Selector]:
     seen: Counter[tuple[str | None, ...]] = Counter()
     for sel in reversed(selectors):
         place = (sel.resource_id, sel.structural_path, sel.locale)
-        seen[place] += 1
-        if seen[place] <= MAX_SELECTORS_PER_LOCALE:
+        asked = (*place, sel.question or "")
+        if seen[asked] < MAX_SELECTORS_PER_LOCALE and seen[place] < MAX_QUESTIONS:
+            seen.update([asked, place])
             kept.append(sel)
     return kept[::-1]
 

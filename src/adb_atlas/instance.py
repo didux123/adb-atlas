@@ -57,7 +57,14 @@ class InstanceNode(BaseModel):
     def from_node(cls, template: str, selector: Selector | None) -> InstanceNode:
         """Strip the selector's text: the instance's value is never stored."""
         if selector is not None:
-            selector = selector.model_copy(update={"text": None, "content_desc": None})
+            selector = selector.model_copy(
+                update={
+                    "text": None,
+                    "content_desc": None,
+                    "row_text": None,
+                    "within": None,
+                }
+            )
         return cls(template=template.strip(), selector=selector)
 
 

@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import unicodedata
 from dataclasses import dataclass, field
 from typing import Literal
 
@@ -11,7 +10,7 @@ from adb_atlas.instance import InstanceNode
 from adb_atlas.knowledge.store import ScreenRecord
 from adb_atlas.recipe import RecipeStep
 from adb_atlas.screen.fingerprint import Fingerprint
-from adb_atlas.screen.parse import UiNode, interactive_nodes, iter_nodes
+from adb_atlas.screen.parse import UiNode, interactive_nodes, iter_nodes, words
 from adb_atlas.screen.selector import inner_label, structural_path
 
 Source = Literal["atlas", "ai"]
@@ -100,13 +99,8 @@ class Pending:
     ident: str
     state: str
     fields: str = ""  # editable-field texts hash when served (run memory only)
+    texts: frozenset[str] = frozenset()  # fixed_texts when served (run memory only)
     touched: Touched | None = None
-
-
-def _words(label: str) -> str:
-    """The label without digits, spaces and punctuation."""
-    kept = (c for c in label if unicodedata.category(c)[0] not in "NPZC")
-    return "".join(kept).casefold()
 
 
 @dataclass
@@ -120,6 +114,7 @@ class ObsContext:
     state: str
     content: str = ""  # scroll_content hash: run memory only, never stored
     fields: str = ""  # field_texts hash: run memory only, never stored
+    texts: frozenset[str] = frozenset()  # fixed_texts: run memory only
 
     @property
     def ident(self) -> str:
@@ -157,7 +152,7 @@ class ObsContext:
             (n for n in iter_nodes(self.root) if structural_path(n) == touched.path),
             None,
         )
-        if node is None or _words(inner_label(node)) == _words(touched.label):
+        if node is None or words(inner_label(node)) == words(touched.label):
             return False
         return self._shown(touched.label) < touched.count
 

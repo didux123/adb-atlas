@@ -78,8 +78,17 @@ class Selector(BaseModel):
     # list row without a label of its own: the first text inside it. The row is found
     # by it, its rank depends on where the scroll stopped
     row_text: str | None = None
+    # one of several look-alike controls (an "Add" button per row): the first other
+    # text of its row, which tells it from the others
+    within: str | None = None
     # meant by its place, whatever its label (first photo of a picker)
     positional: bool = False
+    # button of a popup: hash of the message it answers ("": none). The same OK may
+    # confirm anything, so it is pressed again only under the same message
+    question: str | None = None
+    # switch or box (the element, or the only one inside it): its state when learned.
+    # In the other state the tap would undo the goal
+    checked: bool | None = None
 
 
 class Target(BaseModel):

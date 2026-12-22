@@ -218,6 +218,7 @@ class Serving:
             ctx.ident,
             ctx.state,
             ctx.fields,
+            ctx.texts,
             touched=ctx.touched(node)
             if node is not None and step.type in ("tap", "long_press")
             else None,

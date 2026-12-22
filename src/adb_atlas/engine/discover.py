@@ -43,6 +43,9 @@ log = logging.getLogger(__name__)
 
 HISTORY_SIZE = 10
 EXTEND_HINT = "recipe finished, screen unchanged — what next?"
+REWORDED_HINT = (
+    "the step worked: same screen, new text — is the goal reached, or what next?"
+)
 QUERY_LIMIT_HINT = "query limit reached / already answered — see history, act now"
 GOAL_CHECK_HINT = "the steps meant to reach the goal were executed — is it reached?"
 ALREADY_SERVED_HINT = (
@@ -514,12 +517,21 @@ class Discovery:
             return out
         resp, steps, fresh = out
         screen = self._known_screen(ctx, resp)
-        if recipe.scope == "global" or (
-            resp.is_obstacle and not is_dismissal(resp, steps, ctx)
+        dismissal = is_dismissal(resp, steps, ctx)
+        # the same popup with another message or language: one more way to close it
+        closes = (
+            recipe.scope == "global"
+            and dismissal
+            and serve.merge_offset(recipe.steps, steps, fresh, 0) is not None
+            and serve.new_question(recipe.steps, steps)
+        )
+        if not closes and (
+            recipe.scope == "global" or (resp.is_obstacle and not dismissal)
         ):
             # task 19: repairing a global recipe (e.g. the dialog is gone but the
             # screen still matches its fingerprint) serves ANY answer once and
             # never stores it: a goal action would be replayed for every goal.
+            # A dismissal with the same steps is merged instead (`closes`).
             # The failing obstacle loses its proven status; a later first visit
             # learns a fresh dismissal. Likewise an obstacle claim Atlas does
             # not accept as global never rewrites the goal recipe being repaired.
@@ -530,7 +542,7 @@ class Discovery:
         obstacle = resp.is_obstacle  # accepted as a global dismissal here
         offset = (
             None
-            if obstacle  # an obstacle never merges into the goal policy
+            if obstacle and not closes  # never merged into the goal policy
             else serve.merge_offset(recipe.steps, steps, fresh, recipe.pos)
         )
         if offset is None:  # replace (or, for an obstacle, add a global policy)
@@ -583,8 +595,9 @@ class Discovery:
 
     def _extend(self, ctx: ObsContext, recipe: Recipe) -> Action:
         """The recipe ended on its own screen: ask what's next and append it."""
-        resume = Resume("extend", ctx.ident, EXTEND_HINT, recipe)
-        out = self._consult(ctx, EXTEND_HINT, resume)
+        hint = REWORDED_HINT if self._reworded else EXTEND_HINT
+        resume = Resume("extend", ctx.ident, hint, recipe)
+        out = self._consult(ctx, hint, resume)
         if isinstance(out, Action):
             return out
         resp, steps, fresh = out

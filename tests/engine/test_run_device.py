@@ -8,7 +8,7 @@ from adb_atlas import Outcome
 from adb_atlas.ai.prompt import build_messages
 from adb_atlas.ai.schema import AiAction
 from adb_atlas.contract import AppInfo, DeviceInfo
-from adb_atlas.engine.discover import EXTEND_HINT
+from adb_atlas.engine.discover import REWORDED_HINT
 from adb_atlas.knowledge.models import Policy, RunStep, Transition
 from adb_atlas.testing import FakeNavigator
 
@@ -251,10 +251,10 @@ def test_query_during_extension_resumes_the_extension(atlas_factory, store):
     typed = run.next_step(search_obs("", "Récent : Marie"))
     run.report(Outcome(ok=True))
     q = run.next_step(search_obs("Paul", "Paul"))
-    assert q.type == "query" and nav.requests[1].hint == EXTEND_HINT
+    assert q.type == "query" and nav.requests[1].hint == REWORDED_HINT
     run.report(Outcome(ok=True, data={"package": "com.example.chat"}))
     tap = run.next_step(search_obs("Paul", "Paul"))
-    assert tap.type == "tap" and nav.requests[2].hint == EXTEND_HINT
+    assert tap.type == "tap" and nav.requests[2].hint == REWORDED_HINT
     assert nav.requests[2].query_result is not None
     [policy] = store.screen_detail(typed.screen_id)["policies"]
     assert [s["type"] for s in policy["recipe"]] == ["type_text", "tap"]

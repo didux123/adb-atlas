@@ -1,5 +1,7 @@
 <p align="center"><img src="docs/assets/hero-en.png" alt="ADB Atlas: a map of an app's screens, with one learned path highlighted from the home feed to a published post" width="100%"></p>
 
+<h1 align="center">ADB Atlas: Android automation with any LLM</h1>
+
 <p align="center"><b>English</b> · <a href="README.fr.md">Français</a></p>
 
 <p align="center">
@@ -9,7 +11,7 @@
 
 <p align="center"><img src="docs/assets/llms-en.svg" alt="Works with any LLM: Mistral, Gemini, OpenAI, Claude, Ollama, DeepSeek, Qwen, Grok, Groq, OpenRouter" width="100%"></p>
 
-ADB Atlas is an **LLM-agnostic** Python library that tells your Android automation **what to do next**. You give it a goal in plain words and the current screen. It answers with one action: tap here, type this, swipe up.
+ADB Atlas is an **LLM-agnostic** Python library, an AI agent brain for Android apps driven over ADB and UI Automator. It tells your automation **what to do next**. You give it a goal in plain words and the current screen. It answers with one action: tap here, type this, swipe up.
 
 The first time it meets a screen, it asks an AI. When the action works, it remembers it. The next run follows the learned path **without calling the AI**, on every phone that shares the same database.
 
@@ -126,6 +128,14 @@ The live page shows the map of each app, every run, and each question asked to t
 
 <p align="center"><img src="docs/assets/wheel-en.svg" alt="Setting a year wheel: try one swipe, compute how many remain, then read every wheel again" width="100%"></p>
 
+## Is it for you?
+
+- **You automate or test Android apps** and are tired of scripts that break when a button moves.
+- **You already use an AI agent on a phone** and pay for the same decisions at every run. Atlas asks once, then replays.
+- **You run several phones** and want them to share what each one learns.
+
+It is not a full device farm or a test framework: it decides, your tool acts. It works on real phones and emulators, with no root and nothing to add to the app.
+
 ## Before you use it
 
 - **Atlas does not judge whether an action is risky.** If your tool must not send, pay or delete without approval, block that action on your side and call `run.finish("aborted")`.
@@ -149,6 +159,8 @@ uv run ruff check .
 ```
 
 Tests need neither a phone nor an AI key. The PostgreSQL ones are skipped unless `ATLAS_TEST_PG_URL` is set.
+
+[`lab/`](lab/README.md) holds a small Android app with the situations met in real apps (popups, lists, switches, forms, menus, photo picker). It checks on an emulator what Atlas really touches.
 
 ## License
 
