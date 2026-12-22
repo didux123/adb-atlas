@@ -9,6 +9,12 @@ action calibrates ("one swipe moves the value by how much?"), the next ones are
 computed (adjust.NumericCalibrator / TextStepper). The caller's loop never sees
 an `adjust` Action. The state lives in run memory, like a recipe cursor.
 
+A value read right after a swipe may still move, and setting one control may
+change another (a day clamped to its month): consecutive adjusts that served any
+action are followed by one `wait`, then all read again from the first one, and
+set again if needed (AdjustRun, MAX_PASSES). One that cannot reach its target is
+put off once when others follow (day 31 while the month is February).
+
 Every failure (value unchanged both ways, oscillation, too many actions, value
 unreadable, no display) is handed back to the AI with a hint, the recipe's policy
 failing as for any recipe step.
@@ -41,17 +47,19 @@ from adb_atlas.ai.schema import Navigator, NavigatorError
 from adb_atlas.contract import Action, MissingVariable, Target, VariableValue, printable
 from adb_atlas.engine import serve
 from adb_atlas.engine.adjust_refs import MAX_DISPLAY_LEN, resolve_ref
-from adb_atlas.engine.state import ObsContext, Pending, Recipe, Source
+from adb_atlas.engine.state import AdjustRun, ObsContext, Pending, Recipe, Source
 from adb_atlas.knowledge.store import AtlasStore
 from adb_atlas.recipe import AdjustSpec, RecipeStep
 from adb_atlas.screen.parse import UiNode, shows_hint
-from adb_atlas.templates import render
+from adb_atlas.templates import placeholders, render
 
 # adjust steps that failed, could not be resolved, or ended their recipe without
 # serving any action, in one next_step: beyond this, the run fails (an AI that
 # keeps answering an adjust already done, or one that cannot be read, would
 # otherwise recurse)
 MAX_IDLE_ADJUSTS = 3
+# times consecutive adjusts are read again (one wait each) before the next step
+MAX_PASSES = 3
 DISPLAY_RETRY = 'answer with the adjust action and its "display"'
 
 _DIRECTIONS = {
@@ -119,6 +127,7 @@ class Adjusting:
         def _missing(self, step: RecipeStep, name: str) -> MissingVariable: ...
         def _mark_served(self, recipe: Recipe) -> None: ...
         def _fail_policy(self, policy_id: int | None) -> None: ...
+        def _redact(self, text: str) -> str: ...
         def _request(self, *args: Any) -> Any: ...
         def _apps_for_ai(self) -> tuple[list[str] | None, int]: ...
         def _log_ai_call(self, *args: Any) -> None: ...
@@ -208,6 +217,13 @@ class Adjusting:
             assert isinstance(state.decider, Revealer)
             decision = state.decider.step()
         if isinstance(decision, Failure):
+            following = recipe.steps[recipe.pos + 1 : recipe.pos + 2]
+            if (
+                following
+                and following[0].type == "adjust"
+                and recipe.pos not in recipe.adjusts.deferred
+            ):
+                return self._adjust_deferred(ctx, recipe, step, decision, fresh)
             return self._adjust_failed(ctx, recipe, step, decision.reason)
         if isinstance(decision, Done):
             return self._adjust_done(ctx, recipe, state, fresh)
@@ -343,6 +359,8 @@ class Adjusting:
         )
         assert self._last_row is not None
         state.row = self._last_row
+        recipe.adjusts.moves += 1
+        recipe.adjusts.total += 1
         self._pending = Pending(
             state.step,
             recipe.policy_id,
@@ -362,17 +380,70 @@ class Adjusting:
         state: AdjustState,
         fresh: serve.Fresh | None,
     ) -> Action:
-        """The value is reached: the recipe goes on (next step, or its end)."""
-        assert ctx.screen is not None
+        """The value is reached: on to the next adjust, or the end of the run."""
         self._adjust = None
         count = state.decider.actions
-        self._note(ctx, state.step, f"{state.label} reached in {count} actions")
+        if count or not recipe.adjusts.passes:  # silent when only read again
+            self._note(ctx, state.step, f"{state.label} reached in {count} actions")
+        return self._next_adjust(ctx, recipe, fresh)
+
+    def _adjust_deferred(
+        self,
+        ctx: ObsContext,
+        recipe: Recipe,
+        step: RecipeStep,
+        failure: Failure,
+        fresh: serve.Fresh | None,
+    ) -> Action:
+        """Out of reach for now: the adjusts that follow may make it possible."""
+        self._adjust = None
+        recipe.adjusts.deferred.add(recipe.pos)
+        recipe.adjusts.retry = True
+        self._note(ctx, step, f"put off ({failure.reason})")
+        return self._next_adjust(ctx, recipe, fresh)
+
+    def _next_adjust(
+        self, ctx: ObsContext, recipe: Recipe, fresh: serve.Fresh | None
+    ) -> Action:
+        """After an adjust. At the end of consecutive ones that moved anything,
+        wait then read them all again; otherwise the recipe goes on (next step,
+        or its end)."""
+        assert ctx.screen is not None
+        step = recipe.steps[recipe.pos]
         recipe.pos += 1
         self._mark_served(recipe)
-        if recipe.pos < len(recipe.steps):
+        ended = recipe.pos >= len(recipe.steps)
+        if not ended and recipe.steps[recipe.pos].type == "adjust":
             return self._serve(ctx, fresh)
-        if count == 0:  # the recipe ends without any action: may ask the AI again
+        run = recipe.adjusts
+        if run.moves or run.retry:
+            if run.passes >= MAX_PASSES:
+                return self._adjust_failed(
+                    ctx,
+                    recipe,
+                    step,
+                    "adjust failed: the values do not hold once they are set",
+                )
+            run.passes += 1
+            run.moves, run.retry = 0, False
+            while recipe.pos and recipe.steps[recipe.pos - 1].type == "adjust":
+                recipe.pos -= 1
+            return self._emit(
+                Action(
+                    type="wait",
+                    source="atlas",
+                    screen_id=ctx.screen.id,
+                    reason=f"{ctx.screen.name} — adjust: wait, then check the values",
+                ),
+                ctx,
+            )
+        recipe.adjusts = AdjustRun()
+        if not ended:
+            return self._serve(ctx, fresh)
+        if not run.total:  # the recipe ends without any action: may ask the AI again
             self._adjust_idle += 1
+        if run.passes:  # the waits were no loop
+            self._streak = 1
         return self._decide(ctx, None)  # recipe end: extend, verify goal...
 
     def _adjust_failed(
@@ -380,6 +451,7 @@ class Adjusting:
     ) -> Action:
         """Hand back to the AI with the reason as hint; the policy fails as for
         any recipe step that did not work (never replayed here in this run)."""
+        reason = self._redact(reason)
         self._adjust = None
         self._adjust_idle += 1
         self._recipe = None
@@ -394,7 +466,8 @@ class Adjusting:
     def _note(self, ctx: ObsContext, step: RecipeStep, text: str) -> None:
         assert step.adjust is not None
         name = ctx.screen.name if ctx.screen is not None else "?"
-        self._history.append(f"{name}: adjust {step.adjust.target_template} {text}")
+        note = f"{name}: adjust {step.adjust.target_template} {text}"
+        self._history.append(self._redact(note))
         self._history = self._history[-10:]
 
     # ---- display (text values) ---------------------------------------------------------
@@ -410,6 +483,17 @@ class Adjusting:
         if key not in self._displays:
             self._displays[key] = self._ask_display(ctx, spec)
         return self._displays[key]
+
+    def _forget_displays(self, names: set[str]) -> None:
+        """The value of these variables changes: how it was shown is stale."""
+
+        def stale(template: str) -> bool:
+            return not names.isdisjoint(placeholders(template))
+
+        self._displays = {k: v for k, v in self._displays.items() if not stale(k[1])}
+        for step in self._recipe.steps if self._recipe is not None else ():
+            if step.adjust is not None and stale(step.adjust.target_template):
+                step.adjust.display = None
 
     def _ask_display(self, ctx: ObsContext, spec: AdjustSpec) -> str | None:
         """One AI call (one retry) whose only use is the adjust's `display`;

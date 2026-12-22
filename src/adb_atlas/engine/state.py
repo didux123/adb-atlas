@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import Literal
 
 from adb_atlas.contract import Observation
@@ -13,6 +13,18 @@ from adb_atlas.screen.fingerprint import Fingerprint
 from adb_atlas.screen.parse import UiNode, iter_nodes
 
 Source = Literal["atlas", "ai"]
+
+
+@dataclass
+class AdjustRun:
+    """The consecutive adjust steps being served (task 22): nothing else is served
+    before they were all read again, unchanged, on a later observation."""
+
+    moves: int = 0  # actions served since the last reading of them all
+    total: int = 0
+    passes: int = 0  # times they were read again
+    deferred: set[int] = field(default_factory=set)  # positions put off once
+    retry: bool = False  # one was put off in this pass
 
 
 @dataclass
@@ -48,6 +60,7 @@ class Recipe:
     # of what showed it (every later step requires the same, see Instances)
     instance_verified: bool = False
     instance_snapshot: str | None = None
+    adjusts: AdjustRun = field(default_factory=AdjustRun)
 
 
 @dataclass

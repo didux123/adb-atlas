@@ -258,6 +258,9 @@ class Run(Serving, Adjusting, Discovery, Generation, Queries, Replays, Instances
         }
         for name, value in given.items():  # a replaced Secret stays masked
             self._retire(name, value)
+        self._forget_displays(
+            {n for n, value in given.items() if self._variables.get(n) != value}
+        )
         self._variables.update(given)
         for name in given:  # the caller's value: no longer one Atlas created
             self._generated.pop(name, None)
@@ -402,7 +405,9 @@ class Run(Serving, Adjusting, Discovery, Generation, Queries, Replays, Instances
                     return self._ask(ctx, serve.join_hints(hint, mismatch))
                 return self._serve(ctx)
             self._recipe = None  # popup or error screen: re-evaluate
-            if recipe.scope == "goal" and 0 < recipe.pos < len(recipe.steps):
+            # position 0 too when its adjusts are being read again (task 22)
+            begun = recipe.pos > 0 or recipe.adjusts.passes > 0
+            if recipe.scope == "goal" and begun and recipe.pos < len(recipe.steps):
                 self._suspended = recipe  # kept until another goal recipe starts
         if self._expecting:  # never a blind goal replay while verifying the goal
             return self._verify_goal(ctx, hint, looping)
