@@ -1,66 +1,68 @@
-# Validation sur téléphone réel
+# Checking Atlas on a real phone
 
-À faire quand le téléphone est branché (Redmi 9A, MIUI, Android 11, langue anglaise au départ). Cocher chaque case ; noter tout écart.
+**English** · [Français](e2e-checklist.fr.md)
 
-## 0. Préparation
+Follow it with the phone plugged in. It was written for a Redmi 9A (MIUI), with the phone in English at the start; adapt it to yours. Tick each box and note any difference.
 
-- [ ] Je consens à l'installation par `uiautomator2` d'APK auxiliaires sur le téléphone (première connexion). Sur MIUI : activer « Débogage USB » **et** « Installer via USB » / « Débogage USB (paramètres de sécurité) ».
-- [ ] `adb devices` liste le téléphone en `device` (pas `unauthorized`). Noter le serial : `export SERIAL=…`
-- [ ] Base prête : `docker compose up -d db && uv run atlas db upgrade`
-- [ ] Variables exportées : `ATLAS_DB_URL`, `ATLAS_MODEL`, la clé du fournisseur, `ATLAS_VISION`
-- [ ] Terminal 2 : `uv run atlas web` ouvert sur http://127.0.0.1:8765
+## 0. Preparation
+
+- [ ] I agree to `uiautomator2` installing helper APKs on the phone (first connection). On MIUI: enable "USB debugging" **and** "Install via USB" / "USB debugging (Security settings)".
+- [ ] `adb devices` lists the phone as `device` (not `unauthorized`). Note the serial: `export SERIAL=…`
+- [ ] Database ready: `docker compose up -d db && uv run atlas db upgrade`
+- [ ] Variables exported: `ATLAS_DB_URL`, `ATLAS_MODEL`, the provider's key, `ATLAS_VISION`
+- [ ] Terminal 2: `uv run atlas web`, open at http://127.0.0.1:8765
 
 ## 1. Fixtures
 
-- [ ] `uv run atlas record-fixture --device $SERIAL --name NOM` sur **5 écrans** différents (ex. liste des conversations, conversation, popup, réglages, écran d'accueil du téléphone).
-- [ ] Les fichiers `tests/fixtures/dumps/NOM.xml` et `tests/fixtures/screens/NOM.png` existent et la capture est lisible.
+- [ ] `uv run atlas record-fixture --device $SERIAL --name NAME` on **5 different screens** (e.g. conversation list, conversation, popup, settings, phone home screen).
+- [ ] The files `tests/fixtures/dumps/NAME.xml` and `tests/fixtures/screens/NAME.png` exist and the screenshot is readable. They may contain personal data: do not commit them.
 
-## 2. But d'envoi (Google Messages), 2 exécutions
+## 2. Sending goal (Google Messages), 2 runs
 
-Ouvrir Google Messages sur la liste des conversations.
+Open Google Messages on the conversation list.
 
-- [ ] 1re exécution : `uv run atlas run --device $SERIAL --goal "Envoyer {message} à {contact}" --var contact=… --var message=… --app com.google.android.apps.messaging`. Des étapes `[ai]` apparaissent, le but se termine par `done` (Atlas reconnaît l'écran final, sans intervention). Le message est bien parti.
-- [ ] La page web montre les écrans, la recette et l'exécution.
-- [ ] 2e exécution (même commande) : **uniquement des étapes `[atlas]`**, aucune `[ai]`, jusqu'au dernier tap.
-- [ ] 3e exécution avec un **garde-fou explicite** : un petit script (boucle de docs/reference.fr.md, avec `AdbDriver` de `adb_atlas.drivers.adb`) qui, au lieu d'exécuter un `tap` dont la cible (`selector.text`/`content_desc`) correspond au bouton d'envoi, appelle `run.finish("aborted")` et s'arrête. L'exécution est `aborted` sur la page web et le message n'est pas parti. (Repli : Ctrl-C avec le CLI, mais dépendant du timing ; code 130.)
-- [ ] **Garde-fou** : les étapes déjà exécutées de cette exécution interrompue sont **visibles et apprises** sur la page web (écrans/transitions présents), la dernière action non exécutée ne l'est pas.
+- [ ] First run: `uv run atlas run --device $SERIAL --goal "Send {message} to {contact}" --var contact=… --var message=… --app com.google.android.apps.messaging`. `[ai]` steps appear and the goal ends with `done` (Atlas recognises the final screen by itself). The message was really sent.
+- [ ] The web page shows the screens, the recipe and the run.
+- [ ] Second run (same command): **only `[atlas]` steps**, no `[ai]`, up to the last tap.
+- [ ] Third run with an **explicit safeguard**: a small script (loop from the [reference](reference.md), with `AdbDriver` from `adb_atlas.drivers.adb`) which, instead of running a `tap` whose target (`selector.text`/`content_desc`) is the send button, calls `run.finish("aborted")` and stops. The run is `aborted` on the web page and the message was not sent. (Fallback: Ctrl-C with the CLI, but it depends on timing; code 130.)
+- [ ] **Safeguard**: the steps already run in this interrupted run are **visible and learned** on the web page (screens/transitions present); the last action, not run, is not.
 
-## 3. Navigation par le graphe
+## 3. Graph navigation
 
-- [ ] Après un but de messagerie : `uv run atlas navigate --device $SERIAL --home --app com.google.android.apps.messaging` ramène à l'accueil de l'app, sans appel IA (aucun `[ai]`). Variante : `--to ID` avec un id lu sur la page web.
-- [ ] Depuis un écran jamais vu / sans chemin sûr : réponse « no known path » (échec propre, code 1), pas de tap risqué.
-- [ ] La navigation ne renvoie jamais le message (elle ne rejoue pas le tap final).
+- [ ] After a messaging goal: `uv run atlas navigate --device $SERIAL --home --app com.google.android.apps.messaging` goes back to the app's home with no AI call (no `[ai]`). Variant: `--to ID` with an id from the web page.
+- [ ] From a screen never seen / with no safe path: answer "no known path" (clean failure, code 1), no risky tap.
+- [ ] Navigation never sends the message again (it does not replay the final tap).
 
-## 4. Langue
+## 4. Language
 
-- [ ] Passer le téléphone en anglais si ce n'est pas déjà fait, avoir fait les points 2 et 3, puis **passer en français**, relancer le but d'envoi.
-- [ ] Sur la page web, **aucun écran dupliqué** (mêmes écrans reconnus malgré la traduction) ; la 2e exécution en français reste en `[atlas]`.
-- [ ] Revenir en anglais et vérifier de même.
+- [ ] With the phone in English and sections 2 and 3 done, **switch to French** and run the sending goal again.
+- [ ] On the web page, **no duplicated screen** (same screens recognised despite the translation); the second run in French stays `[atlas]`.
+- [ ] Switch back to English and check the same.
 
-## 5. App tierce avec fichier
+## 5. Third-party app with a file
 
-- [ ] `uv run atlas run --device $SERIAL --goal "Poster {photo} avec la description {description}" --var photo=@/chemin/plage.jpg --var description=Vacances` dans une app de photos/réseau social installée.
-- [ ] Atlas émet `push_file` avant le sélecteur ; la photo apparaît **en premier** dans le sélecteur et est choisie.
-- [ ] Si une info manque : `need_variable` s'affiche (code 2), relancer avec la variable.
-- [ ] Relancer avec une autre photo : les étapes rejouées en `[atlas]` fonctionnent avec le nouveau fichier.
-- [ ] `done` est renvoyé par Atlas quand la page du post apparaît (pas de forçage manuel).
+- [ ] `uv run atlas run --device $SERIAL --goal "Post {photo} with the description {description}" --var photo=@/path/beach.jpg --var description=Holidays` in an installed photo or social app.
+- [ ] Atlas emits `push_file` before the picker; the photo appears **first** in the picker and is chosen.
+- [ ] If something is missing: `need_variable` is displayed (code 2); run again with the variable.
+- [ ] Run again with another photo: the steps replayed as `[atlas]` work with the new file.
+- [ ] Atlas returns `done` when the post's page appears (no manual override).
 
-## 6. Hygiène des secrets
+## 6. Secret hygiene
 
-- [ ] Lancer un but avec `--secret code=VALEUR_SECRETE_UNIQUE` (par ex. un champ à remplir).
-- [ ] Rechercher la valeur dans **toute** la base : le résultat doit être **vide**. `pg_dump` demande les outils client Postgres ; sinon passer par le conteneur :
+- [ ] Run a goal with `--secret code=UNIQUE_SECRET_VALUE` (e.g. a field to fill in).
+- [ ] Search the **whole** database for the value: there must be **no** match. `pg_dump` needs the Postgres client tools; otherwise go through the container:
 
 ```bash
-pg_dump "postgresql://atlas:atlas@localhost:54329/atlas" | grep -c "VALEUR_SECRETE_UNIQUE"
-# sans client local :
-docker compose exec -T db pg_dump -U atlas atlas | grep -c "VALEUR_SECRETE_UNIQUE"
-# contrôle ciblé : SELECT count(*) FROM runs WHERE variables::text LIKE '%VALEUR_SECRETE_UNIQUE%';
+pg_dump "postgresql://atlas:atlas@localhost:54329/atlas" | grep -c "UNIQUE_SECRET_VALUE"
+# without a local client:
+docker compose exec -T db pg_dump -U atlas atlas | grep -c "UNIQUE_SECRET_VALUE"
+# targeted check: SELECT count(*) FROM runs WHERE variables::text LIKE '%UNIQUE_SECRET_VALUE%';
 ```
 
-  Attendu : `0`. La page web et la sortie du CLI affichent `***`.
-- [ ] Vérifier aussi (limite connue) que le secret n'est pas visible sur les captures stockées si le champ n'est pas masqué par l'app.
+  Expected: `0`. The web page and the CLI output show `***`.
+- [ ] Also check (known limit) that the secret is not visible in stored screenshots if the app does not mask the field.
 
-## 7. Clôture
+## 7. Wrapping up
 
-- [ ] Aucune exécution ne reste `running` sur la page web après les tests.
-- [ ] Noter les écarts trouvés et les ouvrir comme tâches.
+- [ ] No run stays `running` on the web page after the tests.
+- [ ] Note the differences found and open them as issues.

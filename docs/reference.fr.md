@@ -1,5 +1,7 @@
 # ADB Atlas : référence
 
+[English](reference.md) · **Français**
+
 Tout le contrat, en détail. Pour découvrir le projet : [README en français](../README.fr.md), [README in English](../README.md).
 
 Cerveau de navigation pour outils qui pilotent des téléphones Android par ADB.
@@ -13,7 +15,7 @@ L'outil appelant donne un **but** (« Envoyer {message} à {contact} », « Post
 - garde une **fiche par téléphone** (modèle, Android, apps installées) pour que l'IA ouvre une app avec `launch_app` au lieu de la chercher à l'écran.
 
 Conception complète : [docs/superpowers/specs/2026-12-21-adb-atlas-design.md](superpowers/specs/2026-12-21-adb-atlas-design.md).
-Validation sur téléphone : [docs/e2e-checklist.md](e2e-checklist.md).
+Validation sur téléphone : [docs/e2e-checklist.fr.md](e2e-checklist.fr.md).
 
 ## Installation
 
@@ -58,7 +60,7 @@ Les clés des fournisseurs se mettent dans **la variable standard de chaque four
 
 ### Changer de fournisseur IA
 
-Il suffit de changer `ATLAS_MODEL` et la clé correspondante ; rien d'autre. Les recettes déjà apprises ne dépendent pas du modèle.
+Atlas est indépendant du LLM. Il suffit de changer `ATLAS_MODEL` et la clé correspondante ; rien d'autre. Les recettes déjà apprises ne dépendent pas du modèle.
 
 ```bash
 # Mistral
@@ -73,7 +75,7 @@ export ATLAS_MODEL=anthropic/claude-sonnet-5-6       ANTHROPIC_API_KEY=...
 export ATLAS_MODEL=ollama/llama3.2-vision            OLLAMA_API_BASE=http://localhost:11434
 ```
 
-Les noms de modèles évoluent : voir la liste LiteLLM de chaque fournisseur.
+Les noms de modèles évoluent : voir la liste LiteLLM de chaque fournisseur. Tout autre fournisseur pris en charge par LiteLLM (DeepSeek, Qwen, Grok, Groq, OpenRouter…) se configure de la même façon.
 
 ## Intégration dans votre outil
 
@@ -462,4 +464,4 @@ Il faut `ATLAS_DB_URL` (et `ATLAS_MODEL`) ; une base SQLite en mémoire (`:memor
 - **« execution keeps failing »** : si la même action (même type, même sélecteur, mêmes coordonnées) échoue à l'exécution 3 fois de suite, Atlas termine l'exécution en `failed` avec ce motif suivi du début de l'erreur, au lieu de reproposer l'action jusqu'à `max_steps`. Il faut corriger la cause côté téléphone (permission, écran verrouillé, réglage MIUI ci-dessus…) puis relancer.
 - `ATLAS_MODEL` doit porter le **préfixe du fournisseur** (`mistral/…`, `gemini/…`) : sans lui, LiteLLM ne sait pas qui appeler et l'appel échoue.
 - `--secret k=v` (CLI) laisse la valeur dans l'**historique du shell** et dans la liste des processus (`ps`) : pour de vrais secrets, préférez l'API Python avec une valeur lue dans une variable d'environnement (`Secret(os.environ["MOT_DE_PASSE"])`) ; en CLI, `--secret password="$MOT_DE_PASSE"` évite l'historique mais pas `ps`.
-- Pour valider Atlas sur votre propre téléphone, suivez [docs/e2e-checklist.md](e2e-checklist.md). Pour les tests automatiques, lancez `uv run pytest` (ceux de PostgreSQL sont sautés sans `ATLAS_TEST_PG_URL`). Ils utilisent des dumps enregistrés et des doublures.
+- Pour valider Atlas sur votre propre téléphone, suivez [docs/e2e-checklist.fr.md](e2e-checklist.fr.md). Pour les tests automatiques, lancez `uv run pytest` (ceux de PostgreSQL sont sautés sans `ATLAS_TEST_PG_URL`). Ils utilisent des dumps enregistrés et des doublures.

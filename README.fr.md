@@ -5,16 +5,17 @@
 <p align="center">
   <img src="https://img.shields.io/badge/python-3.12+-3776ab?logo=python&logoColor=white" alt="Python 3.12+">
   <img src="https://img.shields.io/badge/android-UI%20Automator-3ddc84?logo=android&logoColor=white" alt="Android, UI Automator">
-  <img src="https://img.shields.io/badge/IA-Mistral%20·%20Gemini%20·%20OpenAI%20·%20Anthropic%20·%20Ollama-8b5cf6" alt="Fournisseurs d'IA : Mistral, Gemini, OpenAI, Anthropic, Ollama">
 </p>
 
-ADB Atlas est une librairie Python qui dit à votre automatisation Android **quoi faire ensuite**. Vous lui donnez un but en langage courant et l'écran actuel. Elle répond par une action : taper ici, écrire ceci, glisser vers le haut.
+<p align="center"><img src="docs/assets/llms-fr.svg" alt="Fonctionne avec le LLM de votre choix: Mistral, Gemini, OpenAI, Claude, Ollama, DeepSeek, Qwen, Grok, Groq, OpenRouter" width="100%"></p>
+
+ADB Atlas est une librairie Python, **indépendante du LLM**, qui dit à votre automatisation Android **quoi faire ensuite**. Vous lui donnez un but en langage courant et l'écran actuel. Elle répond par une action : taper ici, écrire ceci, glisser vers le haut.
 
 La première fois qu'elle voit un écran, elle demande à une IA. Quand l'action marche, elle la retient. L'exécution suivante reprend le chemin appris **sans appeler l'IA**, sur tous les téléphones qui partagent la même base.
 
 - **Aucun script à écrire par app.** Vous décrivez le but, pas les boutons.
 - **Moins cher et plus rapide à l'usage.** Un écran connu ne coûte aucun token.
-- **L'IA de votre choix.** Un seul réglage pour changer de fournisseur ; ce qui est appris reste valable.
+- **N'importe quel LLM, en ligne ou local.** Un seul réglage pour en changer ; ce qui est appris reste valable.
 - **Indépendant de la langue.** Les écrans sont reconnus à leur structure, pas au texte affiché.
 
 ## Comment ça marche
@@ -56,10 +57,25 @@ uv run atlas run --device SERIAL --app com.google.android.apps.messaging \
 > [!NOTE]
 > La première connexion installe la petite app d'assistance `uiautomator2` sur le téléphone. Sur Xiaomi, Redmi et POCO, activez aussi *Débogage USB (paramètres de sécurité)* dans les options pour les développeurs, sinon les appuis sont refusés.
 
+## Choisir son LLM
+
+Indiquez le modèle et la clé de son fournisseur. Rien d'autre ne change.
+
+```bash
+export ATLAS_MODEL=mistral/mistral-large-latest      MISTRAL_API_KEY=...
+export ATLAS_MODEL=gemini/gemini-2.5-flash           GEMINI_API_KEY=...
+export ATLAS_MODEL=openai/gpt-4o                     OPENAI_API_KEY=...
+export ATLAS_MODEL=anthropic/claude-sonnet-5-6       ANTHROPIC_API_KEY=...
+export ATLAS_MODEL=ollama/llama3.2-vision            OLLAMA_API_BASE=http://localhost:11434
+```
+
+Atlas parle aux modèles par [LiteLLM](https://docs.litellm.ai/docs/providers) : tout fournisseur qu'il prend en charge s'utilise de la même façon. Les essais sur vrai téléphone ont été faits avec Mistral jusqu'ici ; vos retours sur d'autres modèles sont bienvenus. Si votre modèle ne lit pas les images, mettez `ATLAS_VISION=0`.
+
 ## L'intégrer à votre outil
 
 ```bash
 uv add git+https://github.com/didux123/adb-atlas
+uv run atlas db upgrade      # une fois, avec ATLAS_DB_URL défini : crée les tables
 ```
 
 ```python
@@ -122,7 +138,7 @@ La page en direct montre la carte de chaque app, toutes les exécutions et chaqu
 
 - [Référence complète](docs/reference.fr.md) : toutes les actions, les options et les limites
 - [Notes de conception](docs/superpowers/specs/2026-12-21-adb-atlas-design.md)
-- [Liste de contrôle pour tester sur votre téléphone](docs/e2e-checklist.md)
+- [Liste de contrôle pour tester sur votre téléphone](docs/e2e-checklist.fr.md)
 
 ## Développement
 
@@ -137,3 +153,5 @@ Les tests ne demandent ni téléphone ni clé d'IA. Ceux de PostgreSQL sont saut
 ## Licence
 
 [MIT](LICENSE)
+
+Les noms et logos de produits appartiennent à leurs propriétaires et indiquent seulement une compatibilité. Logos issus de [lobe-icons](https://github.com/lobehub/lobe-icons) (MIT).
