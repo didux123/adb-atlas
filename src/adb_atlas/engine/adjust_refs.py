@@ -95,11 +95,8 @@ def adjust_step(
         node = ctx.node(index)
         if node is None:
             return "invalid element index"
-        if role == "value" and node.editable:
-            return (
-                "adjust: value_index must be a non-editable element showing the "
-                "value (not a text field)"
-            )
+        if role == "value" and node.password:
+            return "adjust: value_index must not be a password field"
         refs[role] = node_ref(node, ctx.root, variables, ctx.obs.locale)
     value = refs["value"]
     assert value is not None  # AiAction requires value_index

@@ -80,14 +80,18 @@ current_app or device_info); adjust: value_index + target_template + \
 - For a wheel, picker or +/- stepper that sets a value from a variable (a date, \
 year, month, time or quantity wheel...), never emit a series of swipes or taps: \
 emit ONE "adjust" action and Atlas turns the control itself until it shows the \
-target. Give "value_index" (the non-editable element showing the current value; \
-it may be the wheel itself), either "control_index" (the wheel to swipe, with \
+target. Give "value_index" (the element showing the current value: the wheel \
+itself, or a separate label or text field that changes with it, even one showing \
+the whole date or a placeholder; it is only read, never a password field), either "control_index" (the wheel to swipe, with \
 "orientation" vertical or horizontal) or "inc_index" and "dec_index" (the + and - \
 buttons), "target_template" (the goal variable, e.g. {{birthday}}, never a \
 literal value nor a secret) and "part" (year, month, day, hour, minute, or whole). \
-One adjust per control (a date with three wheels: three adjust actions), then the \
-action that validates. When the control shows text instead of numbers (month \
-names...), also give "display": how the target appears on it (e.g. "Oct"). Hint \
+One adjust per control (a date with three wheels: three adjust actions, in the \
+order year, then month, then day: the days available depend on the others), then the \
+action that validates. When the target is shown as a word (a month name...), alone \
+or inside a longer text, also give "display": that word exactly as it is written in \
+the value_index element (the same abbreviation or full form, the same language, e.g. \
+"Oct"). Hint \
 "adjust display for {{variable}} part P": answer with that adjust action and its \
 "display". A hint starting with "adjust failed" means the control could not be \
 set that way: look again (another element, buttons instead of the wheel...).

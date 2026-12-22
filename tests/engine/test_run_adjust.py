@@ -286,28 +286,6 @@ def test_literal_or_unknown_target_is_invalid(atlas_factory, store):
     assert "must reference a goal variable" in nav.requests[1].hint
 
 
-def test_editable_value_node_is_invalid(atlas_factory, store):
-    from helpers import idx_of, obs
-
-    edit = idx_of("conversation_empty.xml", rid="compose_message_text")
-    bad = resp(
-        "Écran",
-        actions=[
-            AiAction(
-                type="adjust",
-                control_index=edit,
-                value_index=edit,
-                target_template="{birthday}",
-            )
-        ],
-    )
-    stop = resp("Écran", impossible_reason="stop")
-    nav = FakeNavigator([bad, stop])
-    run = atlas_factory(nav).start_run("d", GOAL, {"birthday": "15/03/1997"})
-    run.next_step(obs("conversation_empty.xml"))
-    assert "non-editable" in nav.requests[1].hint
-
-
 def test_adjusted_variable_is_never_detected_as_the_instance(atlas_factory, store):
     # the stepper already shows the target: done at once, then Suivant; the
     # value node showing {quantity} must not become an instance node (a replay

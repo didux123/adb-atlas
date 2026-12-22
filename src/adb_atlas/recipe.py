@@ -29,7 +29,7 @@ class AdjustSpec(BaseModel):
     target_template: str  # e.g. "{birthday}"
     part: AdjustPart = "whole"
     orientation: Orientation = "vertical"
-    value: NodeRef  # non-editable node showing the current value
+    value: NodeRef  # node showing the current value: read only, never typed into
     control: NodeRef | None = None  # the wheel to swipe, or:
     inc: NodeRef | None = None  # + / - buttons
     dec: NodeRef | None = None

@@ -27,10 +27,12 @@ from adb_atlas.adjust import (
     FineGear,
     Move,
     NumericCalibrator,
+    Revealer,
     TextStepper,
     centred_bounds,
     date_part,
     fine_size,
+    has_word,
     node_text,
     read_number,
     value_node,
@@ -42,6 +44,7 @@ from adb_atlas.engine.adjust_refs import MAX_DISPLAY_LEN, resolve_ref
 from adb_atlas.engine.state import ObsContext, Pending, Recipe, Source
 from adb_atlas.knowledge.store import AtlasStore
 from adb_atlas.recipe import AdjustSpec, RecipeStep
+from adb_atlas.screen.parse import UiNode, shows_hint
 from adb_atlas.templates import render
 
 # adjust steps that failed, could not be resolved, or ended their recipe without
@@ -70,8 +73,8 @@ class AdjustState:
     recipe: Recipe
     pos: int
     step: RecipeStep
-    kind: Literal["numeric", "text"]
-    decider: NumericCalibrator | TextStepper
+    kind: Literal["reveal", "numeric", "text"]
+    decider: Revealer | NumericCalibrator | TextStepper
     label: str  # e.g. "year 2008→1997" (never a Secret: refused before)
     last_text: str
     row: int | None = None  # run_step row of the last action served
@@ -173,13 +176,18 @@ class Adjusting:
         ):
             self._adjust, self._adjust_idle = None, self._adjust_idle + 1
             return self._repair(ctx)  # "selector not found", as for any step
-        text = printable(node_text(shown)).strip() if shown is not None else ""
-        if not text:
+        if shown is not None and shown.password:
             return self._adjust_failed(
-                ctx, recipe, step, "adjust failed: value not readable"
+                ctx, recipe, step, "adjust refused: the value is a password field"
             )
-        if state is None:
-            built = self._start_adjust(ctx, recipe, step, rendered, text, control)
+        text = ""  # nothing to read, or a field showing its hint
+        if shown is not None and not shows_hint(shown):
+            text = printable(node_text(shown)).strip()
+        if state is None or state.kind == "reveal":
+            moves = state.decider.actions if state is not None else 0
+            built = self._start_adjust(
+                ctx, recipe, step, rendered, text, control, moves
+            )
             if isinstance(built, Failure):
                 return self._adjust_failed(ctx, recipe, step, built.reason)
             state = self._adjust = built
@@ -194,9 +202,11 @@ class Adjusting:
                 )
             assert isinstance(state.decider, NumericCalibrator)
             decision = state.decider.step(current)
-        else:
-            assert isinstance(state.decider, TextStepper)
+        elif isinstance(state.decider, TextStepper):
             decision = state.decider.step(text)
+        else:
+            assert isinstance(state.decider, Revealer)
+            decision = state.decider.step()
         if isinstance(decision, Failure):
             return self._adjust_failed(ctx, recipe, step, decision.reason)
         if isinstance(decision, Done):
@@ -210,10 +220,14 @@ class Adjusting:
         step: RecipeStep,
         rendered: str,
         text: str,
-        control: Any,
+        control: UiNode | None,
+        moves: int,
     ) -> AdjustState | Failure:
-        """Numeric when both the target part and the shown value are numbers,
-        else text (the AI's display of the target for this run)."""
+        """Numeric when both the target part and the shown value are numbers;
+        text (the AI's display of the target for this run) when the target is
+        not a number or a month is shown as a word; else the value is not
+        readable (a placeholder): one move to reveal it (`moves`: already made),
+        then the same choice again."""
         spec = step.adjust
         assert spec is not None
         buttons = spec.inc is not None and spec.dec is not None
@@ -222,16 +236,23 @@ class Adjusting:
         name = "value" if spec.part == "whole" else spec.part
         target = date_part(rendered, spec.part)
         current = read_number(text, spec.part)
-        if current is not None and target is None and spec.part != "whole":
-            # a number is shown but the variable has no such part: never a
-            # text search over a numeric wheel
+        if target is None and (
+            spec.part not in ("whole", "month")
+            or (spec.part == "month" and current is not None)
+        ):
+            # a number to set but the variable has no such part: never a text
+            # search over a numeric wheel
             return Failure(
                 f"adjust failed: no {spec.part} in {spec.target_template} "
                 "(dates: dd/mm/yyyy, yyyy-mm-dd, dd-mm-yyyy, dd.mm.yyyy, hh:mm)"
             )
         if target is not None and current is not None:
             calibrator = NumericCalibrator(
-                target=target, fine=fine, buttons=buttons, gear_size=gear
+                target=target,
+                fine=fine,
+                buttons=buttons,
+                gear_size=gear,
+                actions=moves,
             )
             return AdjustState(
                 recipe,
@@ -242,11 +263,26 @@ class Adjusting:
                 f"{name} {current}→{target}",
                 text,
             )
+        worded = text and (
+            target is None
+            or (spec.part == "month" and has_word(text))
+            or (spec.part == "whole" and moves and spec.display)
+        )
+        if not worded:
+            if moves:
+                return Failure("adjust failed: value not readable even after a move")
+            goal = target if target is not None else spec.target_template
+            return AdjustState(
+                recipe, recipe.pos, step, "reveal", Revealer(), f"{name} ?→{goal}", text
+            )
         display = self._adjust_display(ctx, recipe, spec)
         if display is None:
             return Failure(f"adjust failed: no display for {display_hint(spec)}")
         stepper = TextStepper(
-            display=display, gear="fine" if fine else "coarse", gear_size=gear
+            display=display,
+            gear="fine" if fine else "coarse",
+            gear_size=gear,
+            actions=moves,
         )
         return AdjustState(
             recipe, recipe.pos, step, "text", stepper, f"{name} {text}→{display}", text

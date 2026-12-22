@@ -84,8 +84,9 @@ class AiAction(BaseModel):
     )
     value_index: int | None = Field(
         default=None,
-        description="adjust: #N of the non-editable element showing the current "
-        "value (may be the wheel itself or its centre item).",
+        description="adjust: #N of the element showing the current value (the "
+        "wheel itself, its centre item, or a separate label or text field: it is "
+        "only read; never a password field).",
     )
     inc_index: int | None = Field(
         default=None, description="adjust: #N of the + button of a stepper."
@@ -107,8 +108,8 @@ class AiAction(BaseModel):
     )
     display: str | None = Field(
         default=None,
-        description="adjust: how the target appears on this control when it shows "
-        'text, not numbers (e.g. "Oct" for a month wheel); else null.',
+        description="adjust: the target as a word, exactly as it is written in the "
+        'element of value_index (e.g. "Oct"), when shown as text; else null.',
     )
 
     @model_validator(mode="after")
