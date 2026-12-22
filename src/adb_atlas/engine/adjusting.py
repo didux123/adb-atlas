@@ -36,19 +36,20 @@ from typing import TYPE_CHECKING, Any, Literal
 
 from adb_atlas.adjust import (
     MAX_TEXT_ACTIONS,
+    Decision,
     Done,
     Failure,
     FineGear,
     Move,
     NumericCalibrator,
     Revealer,
+    Round,
     TextStepper,
     centred_bounds,
     date_part,
     display_shown,
     fine_size,
     has_word,
-    node_text,
     normalize,
     read_number,
     value_node,
@@ -56,11 +57,11 @@ from adb_atlas.adjust import (
 from adb_atlas.ai.schema import Navigator, NavigatorError
 from adb_atlas.contract import Action, Target, VariableValue, printable
 from adb_atlas.engine import serve
-from adb_atlas.engine.adjust_refs import MAX_DISPLAY_LEN, resolve_ref
+from adb_atlas.engine.adjust_refs import MAX_DISPLAY_LEN, resolve_ref, shown_text
 from adb_atlas.engine.state import AdjustRun, ObsContext, Pending, Recipe, Source
 from adb_atlas.knowledge.store import AtlasStore
 from adb_atlas.recipe import AdjustSpec, RecipeStep
-from adb_atlas.screen.parse import UiNode, shows_hint
+from adb_atlas.screen.parse import UiNode
 from adb_atlas.templates import placeholders, render
 
 # adjust steps that failed, could not be resolved, or ended their recipe without
@@ -166,6 +167,10 @@ class Adjusting:
     _adjust_idle: int
     # display of a text adjust (screen, template, part) → value, this run only
     _displays: dict[tuple[int, str, str], str | None]
+    # what the value node showed to the AI that gave it ("": nothing readable)
+    _display_saw: dict[tuple[int, str, str], str]
+    # keys whose display was asked again after a whole round without it
+    _display_retried: set[tuple[int, str, str]]
     # keys whose display was reached by moving the control, or checked
     _display_ok: set[tuple[int, str, str]]
     # (screen, part, normalized display) → target number it was accepted for
@@ -253,10 +258,13 @@ class Adjusting:
             return self._adjust_failed(
                 ctx, recipe, step, "adjust refused: the value is a password field"
             )
-        text = ""  # nothing to read, or a field showing its hint
-        if shown is not None and not shows_hint(shown):
-            text = printable(node_text(shown)).strip()
-        if state is None or state.kind == "reveal":
+        text = shown_text(shown)
+        key = (recipe.screen_id, spec.target_template, spec.part)
+        if (
+            state is None
+            or state.kind == "reveal"
+            or (state.kind == "text" and self._guessed(key, text))
+        ):
             moves = state.decider.actions if state is not None else 0
             built = self._start_adjust(
                 ctx, recipe, step, rendered, text, control, moves
@@ -277,6 +285,10 @@ class Adjusting:
             decision = state.decider.step(current)
         elif isinstance(state.decider, TextStepper):
             decision = state.decider.step(text)
+            if isinstance(decision, Round):
+                decision = self._display_again(
+                    ctx, key, spec, rendered, text, state, decision
+                )
         else:
             assert isinstance(state.decider, Revealer)
             decision = state.decider.step()
@@ -368,6 +380,7 @@ class Adjusting:
             gear="fine" if fine else "coarse",
             gear_size=gear,
             actions=moves,
+            month=spec.part == "month",
         )
         return AdjustState(
             recipe,
@@ -550,6 +563,7 @@ class Adjusting:
         key = (recipe.screen_id, spec.target_template, spec.part)
         self._displays.pop(key, None)  # maybe the display was wrong: asked again
         self._display_ok.discard(key)
+        self._display_retried.discard(key)
         if not keep:  # the AI decides again on this one
             self._give_up(recipe, step)
         reason = f"{reason} ({part_name(spec)} of {spec.target_template})"
@@ -733,12 +747,15 @@ class Adjusting:
 
         One that matches what is shown before the control was moved to it may just
         be copied from the screen, and one already accepted for another number is
-        contradictory (months only): checked by one more AI call."""
+        contradictory (months only): checked by one more AI call. Any other one
+        given before the control showed a value is a guess ("Dec" where it writes
+        "December"): asked again before the first move, with the value quoted."""
         if spec.display:  # used once: a checked or corrected one replaces it
             given, spec.display = spec.display, None
             if normalize(given) != normalize(self._displays.get(key) or ""):
                 self._display_ok.discard(key)
             self._displays[key] = given
+            self._display_saw[key] = spec.display_saw
         name, label = (
             self._redact(target_name(spec, rendered, target)),
             self._redact(text),
@@ -750,27 +767,82 @@ class Adjusting:
                 "would write it, not of the value shown now"
             )
             self._displays[key] = self._ask_display(ctx, hint)
+            self._display_saw[key] = text
         display = self._displays[key]
         if display is None or key in self._display_ok:
             return display
-
-        def contradictory(value: str) -> bool:
-            known = self._display_of.get((key[0], spec.part, normalize(value)))
-            return target is not None and known is not None and known != target
-
-        if display_shown(display, text) or contradictory(display):
+        if display_shown(display, text) or self._contradictory(key, display, target):
             check = (
                 f"adjust display check for {spec.target_template} part {spec.part}: "
                 f'you gave "{self._redact(display)}" and the control shows "{label}" '
                 f"now: is that {name}? If it is, answer the adjust with the same "
                 f'"display"; if not, with the wording of {name} on this control'
             )
-            display = self._ask_display(ctx, check)
-            if display is not None and contradictory(display):
-                display = None
-            self._displays[key] = display
-            self._display_ok.add(key)
+        elif self._guessed(key, text):
+            check = (
+                f'{display_hint(spec)}: you gave "{self._redact(display)}" before the '
+                f'control showed any value; it shows "{label}" now; give in "display" '
+                f"the wording of the TARGET, {name}, exactly as this control writes "
+                f"it: the one shown now only if it is already {name}"
+            )
+        else:
+            return display
+        display = self._ask_display(ctx, check)
+        if display is not None and self._contradictory(key, display, target):
+            display = None
+        self._displays[key], self._display_saw[key] = display, text
+        self._display_ok.add(key)
         return display
+
+    def _contradictory(
+        self, key: tuple[int, str, str], display: str, target: int | None
+    ) -> bool:
+        known = self._display_of.get((key[0], key[2], normalize(display)))
+        return target is not None and known is not None and known != target
+
+    def _guessed(self, key: tuple[int, str, str], text: str) -> bool:
+        """The display in use was given before the control showed how it writes a
+        value: nothing readable then, or a text without any number (a placeholder
+        that is not declared as one) where there are some now."""
+        if not text or key in self._display_ok or not self._displays.get(key):
+            return False
+        saw = self._display_saw.get(key, "")
+        return not saw or (
+            any(ch.isdigit() for ch in text) and not any(ch.isdigit() for ch in saw)
+        )
+
+    def _display_again(
+        self,
+        ctx: ObsContext,
+        key: tuple[int, str, str],
+        spec: AdjustSpec,
+        rendered: str,
+        text: str,
+        state: AdjustState,
+        failure: Failure,
+    ) -> Decision:
+        """The control went all the way round without the display: the wording is
+        asked again, once per adjust, before any other move."""
+        assert isinstance(state.decider, TextStepper)
+        display = state.decider.display
+        if key not in self._display_retried:
+            self._display_retried.add(key)
+            name = self._redact(target_name(spec, rendered, state.target))
+            hint = (
+                f'{display_hint(spec)}: "{self._redact(display)}" was not found '
+                "although the control showed all its values; it shows "
+                f'"{self._redact(text)}" now; give in "display" the wording of the '
+                f"TARGET, {name}, exactly as this control writes it: the one shown "
+                f"now only if it is already {name}"
+            )
+            answer = self._ask_display(ctx, hint)
+            if answer is None or self._contradictory(key, answer, state.target):
+                return Failure(failure.reason)
+            display = answer
+            self._displays[key], self._display_saw[key] = display, text
+            self._display_ok.add(key)
+            state.label = f"{part_name(spec)} {text}→{display}"
+        return state.decider.again(display)
 
     def _forget_adjusted(self, names: set[str]) -> None:
         """The value of these variables changes: how it was shown is stale, and
@@ -781,6 +853,7 @@ class Adjusting:
 
         self._displays = {k: v for k, v in self._displays.items() if not stale(k[1])}
         self._display_ok = {k for k in self._display_ok if not stale(k[1])}
+        self._display_retried = {k for k in self._display_retried if not stale(k[1])}
         self._kept = {k: v for k, v in self._kept.items() if not stale(k[0])}
         for step in self._recipe.steps if self._recipe is not None else ():
             if step.adjust is not None and stale(step.adjust.target_template):

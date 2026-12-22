@@ -13,6 +13,7 @@ from adb_atlas.adjust import (
     Failure,
     Move,
     NumericCalibrator,
+    Round,
     TextStepper,
     date_part,
     display_shown,
@@ -472,7 +473,13 @@ def test_text_stepper_shortens_a_fine_swipe_that_skips_items():
     while isinstance(decision, Move):
         i = (i + decision.sign * (2 if decision.size >= 0.4 else 1)) % 6
         decision = st.step(names[i])
-    assert isinstance(decision, Done) and names[i] == "d"
+    assert isinstance(decision, Round) and st.actions == 3  # a, c, e, a
+    decision = st.again("d")  # the wording is right: one shorter move shows "b"
+    while isinstance(decision, Move):
+        assert decision.size < 0.4
+        i = (i + decision.sign) % 6
+        decision = st.step(names[i])
+    assert isinstance(decision, Done) and names[i] == "d" and st.actions == 6
 
 
 def test_one_wrap_is_never_counted_twice():

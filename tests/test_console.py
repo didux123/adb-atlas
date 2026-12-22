@@ -466,6 +466,16 @@ def test_max_steps_is_passed_to_the_run(setup):
     t.console.stop()
 
 
+def test_max_steps_default_of_the_console(setup):
+    t = setup(password_script())
+    assert t.post("/api/start", {**START, "max_steps": None}).status_code == 200
+    assert t.console._run._config.max_steps == 100
+    assert t.console.atlas.config.max_steps == 30  # engine and CLI: unchanged
+    t.console.stop()
+    page = t.client.get("/").text
+    assert 'placeholder="100"' in page and "100 par défaut" in page
+
+
 @pytest.mark.parametrize("bad", [0, 501, "x"])
 def test_max_steps_out_of_range_is_422(setup, bad):
     t = setup(password_script())

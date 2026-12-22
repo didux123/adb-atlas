@@ -39,6 +39,10 @@ class VariableRow(BaseModel):
     secret: bool = False
 
 
+# a run started here without a step limit (the engine and CLI default is lower)
+DEFAULT_MAX_STEPS = 100
+
+
 class StartBody(BaseModel):
     goal: str = Field(max_length=2_000)
     app: str | None = Field(default=None, max_length=200)
@@ -181,7 +185,12 @@ def create_app(
         return templates.TemplateResponse(
             request,
             "console.html",
-            {"csrf_token": token, "device": console.device, "web_url": web_url or ""},
+            {
+                "csrf_token": token,
+                "device": console.device,
+                "web_url": web_url or "",
+                "max_steps": DEFAULT_MAX_STEPS,
+            },
         )
 
     @app.get("/api/state")
@@ -215,7 +224,7 @@ def create_app(
                 app_package=(body.app or "").strip() or None,
                 entity_vars=entity,
                 generate=parse_generate(body.generate),
-                max_steps=body.max_steps,
+                max_steps=body.max_steps or DEFAULT_MAX_STEPS,
             )
         except BusyError:
             raise HTTPException(409, "a run is already in progress") from None

@@ -72,12 +72,13 @@ def test_whole_date_from_the_placeholder(atlas_factory, store):
     answer = page(
         device, *parts(device, ("year", "month", "day"), "March"), goal_reached=True
     )
-    nav = FakeNavigator([answer, merci()])
+    # "March" was given blind: asked again once the field shows its wording
+    nav = FakeNavigator([answer, answer, merci()])
     run = start(atlas_factory, nav, "15/03/1997")
     actions = play(run, device.driver(), 150)
     assert actions[-1].type == "done"
     assert device.submitted == (1997, 3, 15)
-    assert len(nav.requests) == 2
+    assert len(nav.requests) == 3
     assert not any(c[0] == "send_keys" for c in device.calls)  # read, never typed
     assert not any(c[0] == "click" and 500 <= c[2] <= 640 for c in device.calls)
     # a fine swipe covers the centred half of the wheel
@@ -92,7 +93,7 @@ def test_replay_asks_only_for_the_month_name(atlas_factory, store):
     device = FakeDatePicker(touched=False)
     order = ("year", "month", "day")
     answer = page(device, *parts(device, order, "March"), goal_reached=True)
-    run = start(atlas_factory, FakeNavigator([answer, merci()]), "15/03/1997")
+    run = start(atlas_factory, FakeNavigator([answer, answer, merci()]), "15/03/1997")
     play(run, device.driver(), 150)
     again = FakeDatePicker(touched=False)
     nav = FakeNavigator([page(again, *parts(again, order, "August"))])
@@ -132,10 +133,11 @@ def test_value_still_unreadable_after_one_trial(atlas_factory, store, hint):
 
 def test_display_written_otherwise_is_not_found(atlas_factory, store):
     device = FakeDatePicker(1997, 12, 22)
-    nav = FakeNavigator([page(device, adjust(device, "month", display="Mar")), stop()])
+    answer = page(device, adjust(device, "month", display="Mar"))
+    nav = FakeNavigator([answer, answer, stop()])  # asked again after one round
     run = start(atlas_factory, nav, "15/03/1997")
     play(run, device.driver())
-    assert nav.requests[1].hint.startswith("adjust failed: 'Mar' not found")
+    assert nav.requests[2].hint.startswith("adjust failed: 'Mar' not found")
     assert device.submitted is None
 
 
@@ -353,7 +355,7 @@ def test_prompt_and_schema_describe_the_value_node():
 def learned(atlas_factory, order=("year", "month", "day")):
     device = FakeDatePicker(touched=False)
     answer = page(device, *parts(device, order, "October"), goal_reached=True)
-    run = start(atlas_factory, FakeNavigator([answer, merci()]), "14/10/1997")
+    run = start(atlas_factory, FakeNavigator([answer, answer, merci()]), "14/10/1997")
     assert play(run, device.driver(), 150)[-1].type == "done"
 
 

@@ -173,7 +173,9 @@ class Run(Serving, Adjusting, Discovery, Generation, Queries, Replays, Instances
         self._adjust: AdjustState | None = None
         self._adjust_idle = 0  # adjusts ended without an action in this next_step
         self._displays: dict[tuple[int, str, str], str | None] = {}
+        self._display_saw: dict[tuple[int, str, str], str] = {}
         self._display_ok: set[tuple[int, str, str]] = set()
+        self._display_retried: set[tuple[int, str, str]] = set()
         self._display_of: dict[tuple[int, str, str], int] = {}
         # adjusts done or put off on this screen, until another goal step worked
         self._kept: dict[tuple[str, str], KeptAdjust] = {}

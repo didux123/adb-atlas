@@ -274,6 +274,12 @@ class Failure:
     reason: str
 
 
+@dataclass(frozen=True)
+class Round(Failure):
+    """A cyclic list came back to a value already seen without the target: the
+    wording may be wrong (TextStepper.again goes on with another one)."""
+
+
 Decision = Move | Done | Failure
 
 UNCHANGED = "adjust failed: value did not change"
@@ -514,10 +520,14 @@ class TextStepper(_Moves):
     """Text value (month names...): one move at a time until the shown value
     shows `display` (display_shown). A first move that changes nothing is tried
     the other way; the end of a list reverses the direction; coming back to a
-    value already seen in this direction (a cyclic wheel went round) is a
-    failure. On the fine gear, moving nothing in both directions tries a longer
-    swipe first, and going round (or a second reversal) a shorter one, which may
-    have skipped the target."""
+    value already seen in this direction (a cyclic wheel went round) is a Round.
+    On the fine gear, moving nothing in both directions tries a longer swipe
+    first, and a second reversal a shorter one, which may have skipped the target.
+
+    After a Round, `again` goes round once more only for a wording seen on the
+    way. For another one, the fine gear makes one shorter swipe: a value the tour
+    did not show proves that swipes skipped some, and the search goes on with that
+    length; else the target is not there."""
 
     display: str = ""
     gear: Gear = "coarse"
@@ -528,11 +538,31 @@ class TextStepper(_Moves):
     sign: int = 0
     dead: set[int] = field(default_factory=set)
     seen: list[str] = field(default_factory=list)  # since the last reversal
+    month: bool = False  # a month name, maybe inside a whole date
+    tour: list[str] = field(default_factory=list)  # values of the last round
+    probing: bool = False  # the last move was the shorter one after a Round
+
+    def _key(self, norm: str) -> str:
+        """What tells two values apart in `seen`: not the day, which may have been
+        clamped on the way (December 31 → December 28), when months are looked for."""
+        if self.month and not re.search(r"\d", self.display):
+            return re.sub(r"\d+", "", norm)
+        return norm
+
+    def _not_found(self) -> Failure:
+        return Failure(f"adjust failed: {self.display!r} not found")
 
     def step(self, value: str) -> Decision:
         norm = normalize(value)
+        key = self._key(norm)
         if display_shown(self.display, value):
             return Done()
+        if self.probing:
+            self.probing = False
+            if norm == self.last_value or key in self.tour:
+                return self._not_found()  # nothing was skipped
+            self.seen = []
+            self.last_value = None  # a new search, with this length
         if self.last_move is not None and self.last_value is not None:
             if norm == self.last_value:
                 if not self.moved:  # nothing ever changed: other way, then give up
@@ -545,15 +575,29 @@ class TextStepper(_Moves):
                     if self.reversals > 1 and self.gear == "fine":
                         self.gear_size.resize(longer=False)
                     if self.reversals > MAX_REVERSALS:
-                        return Failure(f"adjust failed: {self.display!r} not found")
+                        return self._not_found()
             else:
                 self.moved = True
-                if norm in self.seen:  # went all the way round
-                    if self.gear != "fine" or not self.gear_size.resize(longer=False):
-                        return Failure(f"adjust failed: {self.display!r} not found")
-                    self.seen = []
+                if key in self.seen[:-1]:  # went all the way round
+                    self.last_value = norm
+                    self.tour, self.seen = self.seen, [key]
+                    return Round(self._not_found().reason)
         self.last_value = norm
-        self.seen.append(norm)
+        self.seen.append(key)
+        return self._move()
+
+    def again(self, display: str) -> Decision:
+        """After a Round: go on with this wording (the same one or another)."""
+        self.display = display
+        if self.last_value is not None and display_shown(display, self.last_value):
+            return Done()
+        if not any(display_shown(display, value) for value in self.tour):
+            if self.gear != "fine" or not self.gear_size.resize(longer=False):
+                return self._not_found()
+            self.probing = True
+        return self._move()
+
+    def _move(self) -> Decision:
         guard = self._guard()
         if guard is not None:
             return guard

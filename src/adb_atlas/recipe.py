@@ -36,6 +36,8 @@ class AdjustSpec(BaseModel):
     # how the target looks on this screen (text values, e.g. "Oct"): this run
     # only, value-derived, so never stored (excluded from every dump)
     display: str | None = Field(default=None, exclude=True)
+    # what the value node showed when `display` was given ("": not readable)
+    display_saw: str = Field(default="", exclude=True)
 
 
 class RecipeStep(BaseModel):

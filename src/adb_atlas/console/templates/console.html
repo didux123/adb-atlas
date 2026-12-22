@@ -23,7 +23,7 @@
     <label>App (optionnel, lancée à froid) <input id="app" placeholder="com.whatsapp"></label>
     <label>Variables d'entité (optionnel, séparées par des virgules) <input id="entity" placeholder="contact"></label>
     <label>Variables à générer (optionnel, <code>nom[:type[:indice]]</code> séparées par des virgules ; type text, password ou code) <input id="generate" placeholder="pseudo:text:8 à 20 caractères, mdp:password"></label>
-    <label>Étapes max (optionnel, 1 à 500) <input id="max-steps" type="number" min="1" max="500" step="1" placeholder="30"></label>
+    <label>Étapes max (1 à 500, {{ max_steps }} par défaut) <input id="max-steps" type="number" min="1" max="500" step="1" placeholder="{{ max_steps }}"></label>
     <fieldset>
       <legend>Variables</legend>
       <div id="var-rows"></div>

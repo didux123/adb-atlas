@@ -10,7 +10,7 @@ from adb_atlas.ai.schema import AiAction
 from adb_atlas.contract import Secret, Selector, VariableValue, printable
 from adb_atlas.engine.state import ObsContext
 from adb_atlas.recipe import AdjustSpec, NodeRef, RecipeStep
-from adb_atlas.screen.parse import UiNode, iter_nodes
+from adb_atlas.screen.parse import UiNode, iter_nodes, shows_hint
 from adb_atlas.screen.selector import build_selector, structural_path
 from adb_atlas.templates import placeholders
 
@@ -92,6 +92,13 @@ def shows_something(value: UiNode | None, control: UiNode | None) -> bool:
     return shown is not None and (shown.editable or bool(node_text(shown)))
 
 
+def shown_text(node: UiNode | None) -> str:
+    """The value a node shows; "" when there is none, or only a field's hint."""
+    if node is None or shows_hint(node):
+        return ""
+    return printable(node_text(node)).strip()
+
+
 def adjust_step(
     action: AiAction,
     ctx: ObsContext,
@@ -134,5 +141,6 @@ def adjust_step(
         inc=refs["inc"] if buttons else None,
         dec=refs["dec"] if buttons else None,
         display=printable(action.display).strip() if action.display else None,
+        display_saw=shown_text(value_node(nodes["value"], nodes.get("control"))),
     )
     return RecipeStep(type="adjust", adjust=spec)
