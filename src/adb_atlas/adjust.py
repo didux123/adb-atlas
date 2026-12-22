@@ -5,8 +5,9 @@ the calibration loop (one action → how much the value moved → how many more)
 Vocabulary: a *move* is one action in one physical direction (`sign` +1: finger
 "up"/"left" on a wheel, the "+" button; -1: the opposite) with one *gear*
 ("coarse": a swipe over the whole wheel, or a button tap; "fine": a short swipe
-over the centre item only). Each gear's delta (value change per +1 move) is
-measured, never assumed: it may be negative, uneven, or zero.
+over a centred portion of it, whose length is searched: FineGear). Each gear's
+delta (value change per +1 move) is measured, never assumed: it may be negative,
+uneven, or zero, and a wrap of a cyclic wheel (59→0) is not a measure.
 """
 
 from __future__ import annotations
@@ -27,8 +28,16 @@ MAX_ACTIONS = 60  # numeric values
 MAX_TEXT_ACTIONS = 24  # text values (month names...)
 MAX_REVERSALS = 3
 MAX_STALLS = 2  # a calibrated move that changed nothing, in a row
+MAX_FINE_SIZES = 4  # swipe lengths tried for the fine gear
+FINE_SIZE = 0.5  # first length: a portion of the wheel along its axis
+MAX_RECALIBRATIONS = 3  # moves contradicting the measured direction
+# a first change bigger than this may be a wrap (12→1, 9→0), not a delta
+WRAP_SUSPECT = 5
 
 _INT = re.compile(r"-?\d+")
+_DIGITS = re.compile(r"\d+")
+_WORD = re.compile(r"\b[^\W\d_]+\b")  # letters only ("December", not "5月")
+_PART_RANGE = {"month": (1, 12), "day": (1, 31), "hour": (0, 23), "minute": (0, 59)}
 _TIME = r"(?:[T ,]+(\d{1,2}):(\d{2})(?::\d{2})?)?"
 # a/b/yyyy, a-b-yyyy, a.b.yyyy (day-first unless b cannot be a month)
 _DMY = re.compile(rf"^(\d{{1,2}})([/.-])(\d{{1,2}})\2(\d{{4}}){_TIME}$")
@@ -81,19 +90,44 @@ def date_part(text: str, part: AdjustPart) -> int | None:
     return None if fields is None else fields.get(part)
 
 
-def first_int(text: str) -> int | None:
-    m = _INT.search(text)
-    return int(m.group(0)) if m else None
-
-
 def read_number(text: str, part: AdjustPart) -> int | None:
-    """A shown value as a number: the part of a whole date shown in one node
-    ("15/03/2008", part year → 2008), else the first integer of the text."""
-    if part != "whole":
-        value = date_part(text, part)
-        if value is not None:
-            return value
-    return first_int(text)
+    """A shown value as a number, only when unambiguous, else None: never "the
+    first number" of a label holding several ("December 22, 2016").
+
+    - a whole date or time: its part, except day/month of an a/b/yyyy that
+      reads both ways (03/04/2008);
+    - year: the only 4-digit number;
+    - day: the only other number, next to a month written as a word;
+    - month: the only other number, when no word could be the month;
+    - hour, minute, whole: the only number of the label."""
+    if part == "whole":
+        return date_part(text, part)
+    if _date_fields(text) is not None:
+        m = _DMY.match(text.strip())
+        if m and part in ("day", "month"):
+            a, b = int(m[1]), int(m[3])
+            if a != b and max(a, b) <= 12:
+                return None
+        return date_part(text, part)
+    found = _DIGITS.findall(text)
+    years = [n for n in found if len(n) == 4]
+    if part == "year":
+        return int(years[0]) if len(years) == 1 else None
+    others = [n for n in found if len(n) != 4]
+    if len(others) != 1 or len(years) > 1:
+        return None
+    worded = bool(_WORD.search(text))
+    if part == "month" and worded:
+        return None
+    if years and (part in ("hour", "minute") or (part == "day" and not worded)):
+        return None
+    low, high = _PART_RANGE[part]
+    value = int(others[0])
+    return value if low <= value <= high else None
+
+
+def has_word(text: str) -> bool:
+    return bool(_WORD.search(text))
 
 
 def normalize(text: str) -> str:
@@ -101,6 +135,20 @@ def normalize(text: str) -> str:
     decomposed = unicodedata.normalize("NFKD", text)
     bare = "".join(ch for ch in decomposed if not unicodedata.combining(ch))
     return " ".join(bare.casefold().split()).strip(" .")
+
+
+def display_shown(display: str, label: str) -> bool:
+    """`display` is the label, or whole word(s) of it ("December" in "December
+    22, 2016", never "Dec"). A display without letters must be the whole label:
+    a bare number inside it may be another part."""
+    want, shown = normalize(display), normalize(label)
+    if not want:
+        return False
+    if want == shown:
+        return True
+    if not any(ch.isalpha() for ch in want):
+        return False
+    return re.search(rf"(?<!\w){re.escape(want)}(?!\w)", shown) is not None
 
 
 # ---- reading a control -------------------------------------------------------------
@@ -160,23 +208,29 @@ def value_node(value: UiNode | None, control: UiNode | None) -> UiNode | None:
     return value
 
 
-def fine_bounds(
-    control: UiNode, orientation: Orientation
-) -> tuple[int, int, int, int] | None:
-    """A short swipe for one item: the centre item's bounds, when the control
-    is a wheel whose item is clearly smaller than the wheel along its axis."""
+def fine_size(control: UiNode, orientation: Orientation) -> float:
+    """First length of the fine gear, as a portion of the wheel along its axis:
+    its centre item when it exposes one clearly smaller than itself, else half."""
     item = wheel_item(control)
-    if item is None:
-        return None
-    x1, y1, x2, y2 = item.bounds
-    cx1, cy1, cx2, cy2 = control.bounds
+    axis = 1 if orientation == "vertical" else 0
+    whole = control.bounds[axis + 2] - control.bounds[axis]
+    if item is not None and whole > 0:
+        size = (item.bounds[axis + 2] - item.bounds[axis]) / whole
+        if 0 < size <= 0.6:
+            return size
+    return FINE_SIZE
+
+
+def centred_bounds(
+    bounds: tuple[int, int, int, int], orientation: Orientation, size: float
+) -> tuple[int, int, int, int]:
+    """`bounds` reduced to a centred portion of its length along the axis."""
+    x1, y1, x2, y2 = bounds
     if orientation == "vertical":
-        size, whole = y2 - y1, cy2 - cy1
-    else:
-        size, whole = x2 - x1, cx2 - cx1
-    if size <= 0 or whole <= 0 or size > 0.6 * whole:
-        return None
-    return item.bounds
+        cut = round((y2 - y1) * (1 - size) / 2)
+        return x1, y1 + cut, x2, y2 - cut
+    cut = round((x2 - x1) * (1 - size) / 2)
+    return x1 + cut, y1, x2 - cut, y2
 
 
 # ---- calibration -------------------------------------------------------------------
@@ -187,6 +241,7 @@ class Move:
     gear: Gear
     sign: int  # +1 / -1, physical direction
     planned: int | None = None  # moves still planned, this one included
+    size: float | None = None  # fine gear: portion of the wheel to swipe over
 
 
 @dataclass(frozen=True)
@@ -209,6 +264,40 @@ def _sign(x: float) -> int:
 
 
 @dataclass
+class FineGear:
+    """The length of a fine swipe, searched by bisection: longer when it moves
+    nothing, shorter when it moves several items, MAX_FINE_SIZES in all."""
+
+    size: float = FINE_SIZE
+    low: float = 0.0
+    high: float = 1.0
+    tried: int = 1
+
+    def resize(self, longer: bool) -> bool:
+        """False: no length left to try."""
+        if self.tried >= MAX_FINE_SIZES:
+            return False
+        if longer:
+            self.low = self.size
+        else:
+            self.high = self.size
+        self.size = (self.low + self.high) / 2
+        self.tried += 1
+        return True
+
+
+@dataclass
+class Revealer:
+    """A value not readable yet (a placeholder): one move, then it is read again."""
+
+    actions: int = 0
+
+    def step(self) -> Move:
+        self.actions += 1
+        return Move("coarse", 1)
+
+
+@dataclass
 class _Moves:
     """What every decider shares: guards and the last move."""
 
@@ -217,6 +306,7 @@ class _Moves:
     reversals: int = 0
     last_move: Move | None = None
     aimed_sign: int = 0  # sign of the last move made toward a known target
+    gear_size: FineGear = field(default_factory=FineGear)
 
     def _guard(self) -> Failure | None:
         if self.actions >= self.max_actions:
@@ -245,73 +335,165 @@ class NumericCalibrator(_Moves):
     """Numeric value: calibrate the coarse gear with one trial move (the opposite
     direction if nothing changed), then as many coarse moves as fit in what is
     left (never more: an even wheel never overshoots), then the fine gear
-    (calibrated the same way) or ±1 coarse move until equal."""
+    (calibrated the same way, its length adapted until it moves one unit) or ±1
+    coarse move until equal.
+
+    Every kept sample of a gear has the sign of the others, so a mean is never
+    zero. A change of the opposite sign is a wrap or noise: the bigger of the two
+    is dropped, MAX_RECALIBRATIONS times at most."""
 
     target: int = 0
-    fine: bool = False  # a fine gear exists (wheel with a smaller centre item)
+    fine: bool = False  # a fine gear exists (a wheel)
     buttons: bool = False  # +/- buttons: the first trial goes toward the target
     max_actions: int = MAX_ACTIONS
     last_value: int | None = None
     stalls: int = 0
+    recalibrations: int = 0
     sums: dict[str, float] = field(default_factory=lambda: {"coarse": 0, "fine": 0})
     counts: dict[str, int] = field(default_factory=lambda: {"coarse": 0, "fine": 0})
-    dead: set[tuple[str, int]] = field(default_factory=set)  # trials that did nothing
+    dead: set[int] = field(default_factory=set)  # coarse trials that did nothing
+    confirmed: bool = False  # a suspect first delta was measured a second time
+    # biggest change kept, per gear
+    largest: dict[str, int] = field(default_factory=lambda: {"coarse": 0, "fine": 0})
+    first_pair: tuple[Gear, int, int] | None = None  # values around the first change
+    # a wrap (gear, low, high): the ends of the wheel, give or take a move
+    wrap: tuple[Gear, int, int] | None = None
 
     def delta(self, gear: Gear) -> float | None:
         n = self.counts[gear]
         return self.sums[gear] / n if n else None
 
-    def step(self, value: int) -> Decision:
-        move = self.last_move
-        if move is not None and self.last_value is not None:
-            change = value - self.last_value
-            if change:
-                self.sums[move.gear] += change * move.sign
-                self.counts[move.gear] += 1
-                self.stalls = 0
-            elif self.counts[move.gear] == 0:  # a trial that did nothing
-                self.dead.add((move.gear, move.sign))
-                if move.gear == "fine":
-                    self.fine = False  # too short to move the wheel
+    def _forget(self, *gears: Gear) -> None:
+        for gear in gears:
+            self.sums[gear], self.counts[gear] = 0, 0
+
+    def _record(self, gear: Gear, change: int) -> None:
+        self.sums[gear] += change
+        self.counts[gear] += 1
+        self.largest[gear] = max(self.largest[gear], abs(change))
+
+    def _resize(self, longer: bool) -> None:
+        self._forget("fine")
+        self.fine = self.gear_size.resize(longer)
+
+    def _measure(self, move: Move, before: int, value: int) -> Failure | None:
+        """Learn from the last move."""
+        change = (value - before) * move.sign
+        if change == 0:
+            if move.gear == "fine":
+                self._resize(longer=True)
+            elif self.counts["coarse"] == 0:
+                self.dead.add(move.sign)
             else:
                 self.stalls += 1
+            return None
+        self.stalls = 0
+        known = self.delta(move.gear) or self.delta("coarse")
+        if known is not None and (change > 0) != (known > 0):
+            return self._contradiction(move, change, known, before, value)
+        if self.first_pair is None:
+            self.first_pair = (move.gear, min(before, value), max(before, value))
+        self._record(move.gear, change)
+        if (
+            move.gear == "fine"
+            and abs(change) > 1
+            and (self.target - value) % abs(change)
+        ):
+            self._resize(longer=False)
+        return None
+
+    def _contradiction(
+        self, move: Move, change: int, known: float, before: int, value: int
+    ) -> Failure | None:
+        self.recalibrations += 1
+        if self.recalibrations > MAX_RECALIBRATIONS:
+            return Failure("adjust failed: the value moves unpredictably")
+        if abs(change) > abs(known):  # this one wrapped: not a measure
+            if abs(change) > WRAP_SUSPECT:
+                self.wrap = (move.gear, min(before, value), max(before, value))
+            return None
+        self._forget("coarse", "fine")
+        self.largest = {"coarse": 0, "fine": 0}
+        if abs(change) < abs(known):  # what was measured first was the wrap
+            if abs(known) > WRAP_SUSPECT:
+                self.wrap = self.first_pair
+            self._record(move.gear, change)
+        return None
+
+    def _off_wheel(self) -> Failure | None:
+        """A wrap showed where the wheel ends, and the target is beyond it."""
+        if self.wrap is None:
+            return None
+        gear, low, high = self.wrap
+        step = self.largest[gear]  # a value less than one move away may be skipped
+        if not step or low - step < self.target < high + step:
+            return None
+        return Failure(
+            f"adjust failed: {self.target} is not on this control ({low} to {high})"
+        )
+
+    def _fine_move(self, sign: int, planned: int | None, aimed: bool) -> Decision:
+        return self._commit(Move("fine", sign, planned, self.gear_size.size), aimed)
+
+    def step(self, value: int) -> Decision:
+        move, before = self.last_move, self.last_value
         self.last_value = value
+        failed = None
+        if move is not None and before is not None:
+            failed = self._measure(move, before, value)
         if value == self.target:
             return Done()
-        if self.stalls >= MAX_STALLS:
-            return Failure(UNCHANGED)
-        guard = self._guard()
-        if guard is not None:
-            return guard
+        failed = failed or self._off_wheel()
+        if failed is None and self.stalls >= MAX_STALLS:
+            failed = Failure(UNCHANGED)
+        failed = failed or self._guard()
+        if failed is not None:
+            return failed
         rem = self.target - value
         coarse = self.delta("coarse")
         if coarse is None:  # calibrate: one trial, then the opposite direction
-            first = _sign(rem) if self.buttons else 1
+            first = 1
+            if self.buttons:
+                first = _sign(rem)
+            elif move is not None:  # again: same direction, away from a wrap
+                first = move.sign
             for sign in (first, -first):
-                if ("coarse", sign) not in self.dead:
+                if sign not in self.dead:
                     return self._commit(Move("coarse", sign), aimed=False)
             return Failure(UNCHANGED)
         k = math.trunc(rem / coarse)
-        if k:
-            return self._commit(Move("coarse", _sign(k), abs(k)), aimed=True)
         toward = _sign(rem / coarse)
+        if (
+            k == 0
+            and move is not None
+            and move.gear == "coarse"
+            and self.counts["coarse"] == 1
+            and not self.confirmed
+            and abs(coarse) > WRAP_SUSPECT
+            and toward == -move.sign
+        ):  # a delta, or a wrap? measured once more before turning back
+            self.confirmed = True
+            return self._commit(Move("coarse", move.sign), aimed=False)
+        if k:
+            return self._commit(Move("coarse", toward, abs(k)), aimed=True)
         if self.fine:
             fine = self.delta("fine")
-            if fine is None:
-                return self._commit(Move("fine", toward), aimed=False)
+            if fine is None:  # a second length tried is already aimed
+                return self._fine_move(toward, None, aimed=self.gear_size.tried > 1)
             k = math.trunc(rem / fine)
-            sign = _sign(k) if k else _sign(rem / fine)
-            return self._commit(Move("fine", sign, max(abs(k), 1)), aimed=True)
+            return self._fine_move(_sign(rem / fine), max(abs(k), 1), aimed=True)
         return self._commit(Move("coarse", toward, 1), aimed=True)
 
 
 @dataclass
 class TextStepper(_Moves):
     """Text value (month names...): one move at a time until the shown value
-    equals `display` (case/diacritics-insensitive). A first move that changes
-    nothing is tried the other way; the end of a list reverses the direction;
-    coming back to a value already seen in this direction (a cyclic wheel went
-    round) is a failure."""
+    shows `display` (display_shown). A first move that changes nothing is tried
+    the other way; the end of a list reverses the direction; coming back to a
+    value already seen in this direction (a cyclic wheel went round) is a
+    failure. On the fine gear, moving nothing in both directions tries a longer
+    swipe first, and going round (or a second reversal) a shorter one, which may
+    have skipped the target."""
 
     display: str = ""
     gear: Gear = "coarse"
@@ -325,7 +507,7 @@ class TextStepper(_Moves):
 
     def step(self, value: str) -> Decision:
         norm = normalize(value)
-        if norm == normalize(self.display):
+        if display_shown(self.display, value):
             return Done()
         if self.last_move is not None and self.last_value is not None:
             if norm == self.last_value:
@@ -336,18 +518,25 @@ class TextStepper(_Moves):
                     self.sign = -self.sign
                     self.reversals += 1
                     self.seen = []
+                    if self.reversals > 1 and self.gear == "fine":
+                        self.gear_size.resize(longer=False)
                     if self.reversals > MAX_REVERSALS:
                         return Failure(f"adjust failed: {self.display!r} not found")
             else:
                 self.moved = True
                 if norm in self.seen:  # went all the way round
-                    return Failure(f"adjust failed: {self.display!r} not found")
+                    if self.gear != "fine" or not self.gear_size.resize(longer=False):
+                        return Failure(f"adjust failed: {self.display!r} not found")
+                    self.seen = []
         self.last_value = norm
         self.seen.append(norm)
         guard = self._guard()
         if guard is not None:
             return guard
         if self.sign == 0:
+            stuck = len(self.dead) == 2 and self.gear == "fine"
+            if stuck and self.gear_size.resize(longer=True):
+                self.dead = set()
             choices = [
                 s for s in (self.first_sign, -self.first_sign) if s not in self.dead
             ]
@@ -355,5 +544,6 @@ class TextStepper(_Moves):
                 return Failure(UNCHANGED)
             self.sign = choices[0]
         self.actions += 1
-        self.last_move = Move(self.gear, self.sign)
+        size = self.gear_size.size if self.gear == "fine" else None
+        self.last_move = Move(self.gear, self.sign, size=size)
         return self.last_move

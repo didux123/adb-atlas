@@ -14,6 +14,7 @@ from adb_atlas.adjust import (
     NumericCalibrator,
     TextStepper,
     date_part,
+    display_shown,
     normalize,
     read_number,
     value_node,
@@ -260,3 +261,179 @@ def test_display_is_never_dumped():
     dumped = json.dumps(step.model_dump(mode="json"))
     assert "Oct" not in dumped and "display" not in dumped
     assert RecipeStep.model_validate(step.model_dump()).adjust.display is None
+
+
+# ---- fix round 1: combined labels --------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    ("text", "part", "expected"),
+    [
+        ("December 22, 2016", "year", 2016),
+        ("December 22, 2016", "day", 22),
+        ("22 dicembre 2016", "day", 22),
+        ("December 22, 2016", "month", None),  # a word: never "22"
+        ("December 5, 2016", "month", None),  # never the day
+        ("December 5", "month", None),
+        ("December 22, 2016", "hour", None),
+        ("December 22, 2016", "minute", None),
+        ("December 22, 2016", "whole", None),  # several candidates
+        ("December 2016", "day", None),
+        ("12/2016", "month", 12),
+        ("12/2016", "day", None),
+        ("03/04/2008", "day", None),  # day-first or month-first?
+        ("03/04/2008", "month", None),
+        ("03/04/2008", "year", 2008),
+        ("04/04/2008", "day", 4),
+        ("15/03/2008", "month", 3),
+        ("2016年12月22日", "day", None),
+        ("2016年12月22日", "year", 2016),
+        ("2008年", "year", 2008),
+        ("2015-2016", "year", None),
+        ("97", "year", None),
+        ("5月", "month", 5),
+        ("07", "month", 7),
+        ("22", "day", 22),
+        ("45", "day", None),  # not a day
+        ("7:30 PM", "minute", None),
+        ("14 h", "hour", 14),
+        ("Birthday", "year", None),
+    ],
+)
+def test_read_number_only_when_unambiguous(text, part, expected):
+    assert read_number(text, part) == expected
+
+
+@pytest.mark.parametrize(
+    ("display", "label", "shown"),
+    [
+        ("December", "December 22, 2016", True),
+        ("décembre", "22 DECEMBRE 2016", True),
+        ("Dec", "December 22, 2016", False),
+        ("Dec.", "Dec 22, 2016", True),
+        ("Oct", "Oct", True),
+        ("5", "December 5, 2016", False),  # a bare number may be another part
+        ("5", "5", True),
+        ("...", "December 5, 2016", False),
+    ],
+)
+def test_display_is_shown_as_whole_words(display, label, shown):
+    assert display_shown(display, label) is shown
+
+
+# ---- fix round 1: gears, wraps, contradictions ---------------------------------------------
+
+
+def turn(decider, value, coarse, rows, lo=None, hi=None, limit=200):
+    """A wheel of consecutive values lo..hi (cyclic when given): a coarse move is
+    the next of `coarse`, a fine one `rows(size)`."""
+    deltas = cycle(coarse)
+    moves = []
+    for _ in range(limit):
+        decision = decider.step(value)
+        if not isinstance(decision, Move):
+            return decision, value, moves
+        moves.append(decision)
+        delta = next(deltas) if decision.gear == "coarse" else rows(decision.size)
+        value += delta * decision.sign
+        if lo is not None:
+            value = lo + (value - lo) % (hi - lo + 1)
+    raise AssertionError("no decision")
+
+
+@pytest.mark.parametrize(
+    "rows",
+    [
+        lambda size: 1 if size >= 0.7 else 0,  # half the wheel is too short
+        lambda size: 2 if size >= 0.45 else 1 if size >= 0.2 else 0,  # too long
+        lambda size: 2 if size >= 0.45 else 1 if size >= 0.3 else 0,  # then short
+    ],
+)
+def test_fine_gear_finds_its_length(rows):
+    cal = NumericCalibrator(target=1998, fine=True)
+    decision, value, moves = turn(cal, 2023, [2], rows)
+    assert isinstance(decision, Done) and value == 1998
+    sizes = [m.size for m in moves if m.gear == "fine"]
+    assert sizes[0] == 0.5 and 1 < len(sizes) <= 6
+
+
+def test_fine_gear_sizes_are_bounded_then_disabled():
+    cal = NumericCalibrator(target=2002, fine=True)
+    decision, _, moves = turn(cal, 2023, [2], lambda size: 0)
+    assert isinstance(decision, Failure)
+    assert len({m.size for m in moves if m.gear == "fine"}) == 4
+    assert not cal.fine
+
+
+def test_fine_gear_kept_when_one_item_is_worth_more_than_one():
+    cal = NumericCalibrator(target=45, fine=True)  # minutes 5 by 5
+    decision, value, moves = turn(cal, 10, [10], lambda size: 5)
+    assert isinstance(decision, Done) and value == 45
+    assert {m.size for m in moves if m.gear == "fine"} == {0.5}
+
+
+@pytest.mark.parametrize(
+    ("start", "target", "lo", "hi"),
+    [
+        (59, 30, 0, 59),
+        (58, 30, 0, 59),
+        (12, 6, 1, 12),
+        (12, 11, 1, 12),
+        (31, 15, 1, 31),
+        (28, 3, 1, 28),
+        (9, 4, 0, 9),
+        (2026, 1997, 1960, 2026),
+        (0, 59, 0, 59),
+        (1, 12, 1, 12),
+        (6, 5, 1, 12),
+    ],
+)
+@pytest.mark.parametrize("coarse", [[1], [2], [-2], [3, 2]])
+def test_cyclic_wheel_wrap_never_corrupts_the_delta(start, target, lo, hi, coarse):
+    cal = NumericCalibrator(target=target, fine=True)
+    unit = 1 if coarse[0] > 0 else -1
+    decision, value, moves = turn(cal, start, coarse, lambda size: unit, lo, hi)
+    assert isinstance(decision, Done) and value == target
+    delta = cal.delta("coarse")
+    assert len(moves) == 1 or delta is None or (delta > 0) == (unit > 0)
+    assert len(moves) < 60
+
+
+def test_hour_beyond_a_12_hour_wheel_fails_fast():
+    for start in (1, 7, 11, 12):
+        cal = NumericCalibrator(target=19, fine=True)
+        decision, _, moves = turn(cal, start, [2], lambda size: 1, 1, 12)
+        assert isinstance(decision, Failure) and "not on this" in decision.reason
+        assert len(moves) <= 15
+
+
+def test_contradictory_deltas_recalibrate_then_fail():
+    # +3 then -3 whatever the finger does: the mean would be 0
+    for coarse in ([3, -3], [3, 3, -6], [3, -3, -3, 3], [1, -1]):
+        for fine in (True, False):
+            cal = NumericCalibrator(target=1000, fine=fine)
+            decision, _, moves = turn(cal, 0, coarse, lambda size: 0)
+            assert isinstance(decision, Failure)
+            assert len(moves) <= MAX_ACTIONS
+
+
+def test_text_stepper_lengthens_a_fine_swipe_that_moves_nothing():
+    names = ["a", "b", "c", "d", "e"]
+    st = TextStepper(display="d", gear="fine")
+    i, decision = 0, st.step("a")
+    while isinstance(decision, Move):
+        assert decision.gear == "fine"
+        if decision.size >= 0.7:
+            i = (i + decision.sign) % 5
+        decision = st.step(names[i])
+    assert isinstance(decision, Done) and names[i] == "d"
+
+
+def test_text_stepper_shortens_a_fine_swipe_that_skips_items():
+    names = ["a", "b", "c", "d", "e", "f"]
+    st = TextStepper(display="d", gear="fine")
+    i, decision = 0, st.step("a")
+    while isinstance(decision, Move):
+        i = (i + decision.sign * (2 if decision.size >= 0.4 else 1)) % 6
+        decision = st.step(names[i])
+    assert isinstance(decision, Done) and names[i] == "d"

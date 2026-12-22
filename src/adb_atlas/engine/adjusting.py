@@ -24,11 +24,13 @@ from adb_atlas.adjust import (
     MAX_TEXT_ACTIONS,
     Done,
     Failure,
+    FineGear,
     Move,
     NumericCalibrator,
     TextStepper,
+    centred_bounds,
     date_part,
-    fine_bounds,
+    fine_size,
     node_text,
     read_number,
     value_node,
@@ -215,11 +217,8 @@ class Adjusting:
         spec = step.adjust
         assert spec is not None
         buttons = spec.inc is not None and spec.dec is not None
-        fine = (
-            not buttons
-            and control is not None
-            and fine_bounds(control, spec.orientation) is not None
-        )
+        fine = not buttons and control is not None
+        gear = FineGear(fine_size(control, spec.orientation)) if fine else FineGear()
         name = "value" if spec.part == "whole" else spec.part
         target = date_part(rendered, spec.part)
         current = read_number(text, spec.part)
@@ -231,7 +230,9 @@ class Adjusting:
                 "(dates: dd/mm/yyyy, yyyy-mm-dd, dd-mm-yyyy, dd.mm.yyyy, hh:mm)"
             )
         if target is not None and current is not None:
-            calibrator = NumericCalibrator(target=target, fine=fine, buttons=buttons)
+            calibrator = NumericCalibrator(
+                target=target, fine=fine, buttons=buttons, gear_size=gear
+            )
             return AdjustState(
                 recipe,
                 recipe.pos,
@@ -244,7 +245,9 @@ class Adjusting:
         display = self._adjust_display(ctx, recipe, spec)
         if display is None:
             return Failure(f"adjust failed: no display for {display_hint(spec)}")
-        stepper = TextStepper(display=display, gear="fine" if fine else "coarse")
+        stepper = TextStepper(
+            display=display, gear="fine" if fine else "coarse", gear_size=gear
+        )
         return AdjustState(
             recipe, recipe.pos, step, "text", stepper, f"{name} {text}→{display}", text
         )
@@ -271,8 +274,8 @@ class Adjusting:
         else:
             assert spec.control is not None and control is not None
             bounds = control.bounds
-            if move.gear == "fine":
-                bounds = fine_bounds(control, spec.orientation) or bounds
+            if move.size is not None:
+                bounds = centred_bounds(bounds, spec.orientation, move.size)
             verb, direction = "swipe", _DIRECTIONS[(spec.orientation, move.sign)]
             x1, y1, x2, y2 = bounds
             w, h = max(size[0], 1), max(size[1], 1)
