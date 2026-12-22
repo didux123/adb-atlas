@@ -17,6 +17,7 @@ from adb_atlas.screen.parse import (
     local_state,
     parse_dump,
     scroll_content,
+    without_keyboard,
 )
 
 if TYPE_CHECKING:
@@ -70,9 +71,10 @@ def observe(
         root = parse_dump(obs.ui_dump)
     except InvalidDump:
         return INVALID
-    if is_loading(root) and not accept_loading:
+    page = without_keyboard(root)
+    if is_loading(page) and not accept_loading:
         return LOADING
-    fp = serve.fingerprint(root, obs, config.sparse_min_interactive)
+    fp = serve.fingerprint(page, obs, config.sparse_min_interactive)
     screen = store.match_screen(
         fp, obs.package, obs.activity, config.similarity_threshold
     )
@@ -83,8 +85,9 @@ def observe(
         root=root,
         fp=fp,
         screen=screen,
-        state=local_state(root),
-        content=scroll_content(root),
-        fields=field_texts(root),
-        texts=fixed_texts(root),
+        # closing the keyboard is an effect, though the page stays the same
+        state=local_state(page) + ("" if page is root else "+keyboard"),
+        content=scroll_content(page),
+        fields=field_texts(page),
+        texts=fixed_texts(page),
     )

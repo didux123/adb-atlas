@@ -555,6 +555,12 @@ class Discovery:
             return self._serve(ctx, fresh)
         recipe.steps = serve.merge_selectors(recipe.steps, steps, offset)
         self._update_ai_recipe(ctx, recipe, resp)
+        if recipe.completes_goal and not resp.goal_reached:
+            # the page changed (a tour with one more step): the learned end is not
+            # proven any more, it is learned again once the goal is seen reached
+            recipe.completes_goal = False
+            if recipe.policy_id is not None:
+                self._store.unmark_completes_goal(recipe.policy_id)
         if recipe.policy_id is not None:  # the AI re-decided
             self._failed_pairs.discard((recipe.policy_id, screen.id))
         return self._serve(ctx, {offset + i: f for i, f in fresh.items()})

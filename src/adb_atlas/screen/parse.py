@@ -11,6 +11,7 @@ from collections.abc import Callable, Iterator
 from dataclasses import dataclass, field
 
 SYSTEMUI_PACKAGE = "com.android.systemui"
+_KEYBOARD = re.compile(r"inputmethod|keyboard|swiftkey|honeyboard|\.ime(\.|$)")
 _BOUNDS = re.compile(r"\[(-?\d+),(-?\d+)\]\[(-?\d+),(-?\d+)\]")
 _END_TAG = "</hierarchy>"
 
@@ -118,9 +119,33 @@ def parse_dump(xml: str) -> UiNode:
     _build(hierarchy, root)
     if not root.children:
         raise InvalidDump("no app nodes")
+    _keyboard_last(root)
     for i, node in enumerate(iter_nodes(root)):
         node.index = i
     return root
+
+
+def is_keyboard(n: UiNode) -> bool:
+    return bool(_KEYBOARD.search(n.package))
+
+
+def _keyboard_last(root: UiNode) -> None:
+    """Android lists the keyboard's window first: moved last, so that opening it
+    does not shift the position of the app's own window."""
+    root.children.sort(key=is_keyboard)
+    ranks: Counter[str] = Counter()
+    for node in root.children:
+        node.sibling_rank = ranks[node.class_name]
+        ranks[node.class_name] += 1
+
+
+def without_keyboard(root: UiNode) -> UiNode:
+    """The page alone: an open keyboard says nothing about which screen it is.
+    The same root when there is no keyboard, or nothing else (its own settings)."""
+    page = [n for n in root.children if not is_keyboard(n)]
+    if not page or len(page) == len(root.children):
+        return root
+    return UiNode(index=-1, class_name=root.class_name, children=page)
 
 
 def iter_nodes(root: UiNode) -> Iterator[UiNode]:
@@ -276,9 +301,12 @@ def compact_elements(
     for n in iter_nodes(root):
         if not (_is_interactive(n) or n.text or n.content_desc):
             continue
+        if is_keyboard(n) and len(n.text or n.content_desc) < 2:
+            continue  # letters are typed, never tapped; "Next" or "Search" are kept
         parts = [f"#{n.index}", _short_class(n.class_name)]
         if n.text:
-            parts.append(f"text={_quote('•••' if n.password else clean(n.text))}")
+            hidden = n.password and not shows_hint(n)
+            parts.append(f"text={_quote('•••' if hidden else clean(n.text))}")
         if n.content_desc:
             parts.append(f"desc={_quote(clean(n.content_desc))}")
         if n.resource_id:

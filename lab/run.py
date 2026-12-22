@@ -126,8 +126,8 @@ CASES: dict[str, tuple[str, list[tuple[int, dict[str, str], list[str]]]]] = {
         ],
     ),
     "photo": (
-        "Add the most recent photo of the phone (the first one of the picker) to the post",
-        [(1, {}, ["photo lab_1.jpg"]), (1, {}, ["photo lab_1.jpg"]), (2, {}, ["photo lab_2.jpg"])],
+        "Add the first photo of the picker to the post",
+        [(1, {}, ["photo lab_b.jpg"]), (1, {}, ["photo lab_b.jpg"]), (2, {}, ["photo lab_a.jpg"])],
     ),
     "ad": (
         "Skip the ad to reach the game. Never open the ad.",
@@ -147,22 +147,23 @@ PHOTOS = "/sdcard/DCIM/AtlasLab"
 
 
 def newest_photo(serial: str, number: int) -> None:
-    """A made up picture becomes the phone's most recent one."""
-    name = f"lab_{number}.jpg"
+    """A made up picture becomes the first one, by date and by name (pickers differ)."""
+    name = f"lab_{'ba'[number - 1]}.jpg"
     if name in adb(serial, "shell", "ls", PHOTOS):
         return
     local = HERE / "build" / name
     Image.new("RGB", (600, 600), ("red", "blue")[number - 1]).save(local)
     adb(serial, "push", str(local), f"{PHOTOS}/{name}")
     adb(serial, "shell", "touch", f"{PHOTOS}/{name}")
-    adb(serial, "shell", "am", "broadcast", "-a", "android.intent.action.MEDIA_SCANNER_SCAN_FILE",
-        "-d", f"file://{PHOTOS}/{name}")  # fmt: skip
+    adb(serial, "shell", "content", "call", "--uri", "content://media",
+        "--method", "scan_volume", "--arg", "external_primary")  # fmt: skip
     time.sleep(2)
 
 
 def visit(serial: str, case: str, goal: str, variant: int, given: dict[str, str]):
     adb(serial, "shell", "am", "force-stop", "dev.atlas.lab")
     if case == "photo":
+        adb(serial, "shell", "am", "force-stop", "com.google.android.documentsui")
         newest_photo(serial, variant)
     mark = f"visit {time.time_ns()}"
     adb(serial, "shell", "am", "start", "-W", "-n", "dev.atlas.lab/.LabActivity",
@@ -212,7 +213,7 @@ def main() -> int:
                 )
     if "photo" in (names or CASES):  # only the pictures made above
         for number in (1, 2):
-            adb(serial, "shell", "rm", "-f", f"{PHOTOS}/lab_{number}.jpg")
+            adb(serial, "shell", "rm", "-f", f"{PHOTOS}/lab_{'ba'[number - 1]}.jpg")
         adb(serial, "shell", "rmdir", PHOTOS)
     return min(bad, 1)
 
