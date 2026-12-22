@@ -363,8 +363,9 @@ class Discovery:
         Returns `fresh` at the positions of the served steps: the adjusts already
         done or put off on this screen that a goal answer does not repeat come
         first (task 22: read again before going on, and learned with it). When
-        one of those is out of sight, the answer is served only: learned without
-        it, it would submit another run's form without that value.
+        one of those is out of sight, or its control was reused for another value,
+        the answer is served only: learned without it, it would submit another
+        run's form without that value.
 
         Persist rule for instance-specific screens (tasks 15/16): the stored
         instance is the union of the existing goal policy's, the answer's and the

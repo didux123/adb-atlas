@@ -16,6 +16,10 @@ set again if needed (AdjustRun, MAX_PASSES). One that cannot reach its target is
 put off once when others follow (day 31 while the month is February). Those done
 or put off are kept until another goal step made the screen change (KeptAdjust): a
 recipe that replaces this one, even after a submit without effect, starts with them.
+One control may serve for two values (start / end tabs sharing the wheels): an adjust
+kept before another step is not put back once an adjust was served after that step,
+nor taken for corrected when its control is set again; a recipe that does not set it
+itself is then served without being stored (_kept_lost).
 
 Every failure (value unchanged both ways, oscillation, too many actions, value
 unreadable, no display) is handed back to the AI with a hint, the recipe's policy
@@ -25,6 +29,7 @@ failing as for any recipe step.
 from __future__ import annotations
 
 import time
+from collections import Counter
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any, Literal
 
@@ -96,6 +101,23 @@ def moved_nodes(spec: AdjustSpec, ctx: ObsContext) -> list[UiNode]:
     return [n for n in nodes if n is not None] if None not in nodes else []
 
 
+def adjusted_value(spec: AdjustSpec, ctx: ObsContext) -> UiNode | None:
+    """The node whose text an adjust reads."""
+    return value_node(
+        resolve_ref(spec.value, ctx.root), resolve_ref(spec.control, ctx.root)
+    )
+
+
+def same_control(a: AdjustSpec, b: AdjustSpec, ctx: ObsContext) -> bool:
+    """They move a same node, or read the same part of the same value (e.g. one
+    through the wheel, the other through its container or its +/- buttons)."""
+    moved = {id(n) for n in moved_nodes(a, ctx)}
+    if not moved.isdisjoint(id(n) for n in moved_nodes(b, ctx)):
+        return True
+    value = adjusted_value(a, ctx)
+    return a.part == b.part and value is not None and value is adjusted_value(b, ctx)
+
+
 @dataclass
 class AdjustState:
     """The adjust step being served: which one, and its decider."""
@@ -117,6 +139,7 @@ class KeptAdjust:
 
     step: RecipeStep
     put_off: bool
+    crossed: bool = False  # another goal step was served on this screen after it
 
 
 class Adjusting:
@@ -145,6 +168,9 @@ class Adjusting:
     _kept: dict[tuple[str, str], KeptAdjust]  # by (template, part)
     _kept_screen: int | None
     _kept_left: bool
+    # crossed adjusts no longer kept, for this screen visit, and how many adjusts
+    # of that key a recipe needs to be stored
+    _kept_lost: dict[tuple[str, str], int]
 
     if TYPE_CHECKING:
 
@@ -193,6 +219,7 @@ class Adjusting:
             and state.row == self._last_row  # nothing else served since
         ):
             state = self._adjust = None
+            self._leave_crossed(recipe)
         try:
             rendered = render(spec.target_template, self._variables)
         except KeyError as exc:  # a variable the caller did not give (task 17)
@@ -555,41 +582,75 @@ class Adjusting:
         self, ctx: ObsContext, recipe: Recipe, step: RecipeStep, *, put_off: bool
     ) -> None:
         assert step.adjust is not None
+        spec = step.adjust
         if self._kept_screen != recipe.screen_id:
-            self._kept.clear()
+            self._forget_kept()
             self._kept_screen = recipe.screen_id
         self._kept_left = False
         self._drop_same_control(ctx, [step])
-        key = (step.adjust.target_template, step.adjust.part)
-        self._kept[key] = KeptAdjust(step, put_off)
+        self._kept[(spec.target_template, spec.part)] = KeptAdjust(step, put_off)
+
+    def _forget_kept(self) -> None:
+        self._kept.clear()
+        self._kept_lost.clear()
+
+    def _cross_kept(self) -> None:
+        """Another goal step is served on the screen of the kept adjusts: it may
+        change what their controls act on (a tab, a selected field)."""
+        for kept in self._kept.values():
+            kept.crossed = True
+
+    def _leave_crossed(self, recipe: Recipe) -> None:
+        """An adjust is served after another step: the adjusts kept before that
+        step may belong to another tab or field, where setting them again now
+        would change the wrong value. Not put back any more, unless the recipe
+        still sets them; remembered as lost."""
+        before, ahead = recipe.steps[: recipe.pos], recipe.steps[recipe.pos :]
+        keys = {(s.adjust.target_template, s.adjust.part) for s in ahead if s.adjust}
+        for key, kept in list(self._kept.items()):
+            # this recipe sets the same value twice (e.g. in both tabs)
+            twice = key in keys and any(s is kept.step for s in before)
+            if kept.crossed and (twice or key not in keys):
+                del self._kept[key]
+                needed = 2 if twice else 1
+                self._kept_lost[key] = max(self._kept_lost.get(key, 0), needed)
 
     def _drop_same_control(self, ctx: ObsContext, steps: list[RecipeStep]) -> None:
         """Forget the kept adjusts of a control that `steps` set: the last
-        mapping wins (two of them would undo each other)."""
-        used = {id(n) for s in steps if s.adjust for n in moved_nodes(s.adjust, ctx)}
-        self._kept = {
-            key: kept
-            for key, kept in self._kept.items()
-            if kept.step.adjust is None
-            or used.isdisjoint(id(n) for n in moved_nodes(kept.step.adjust, ctx))
-        }
+        mapping wins (two of them would undo each other). A crossed one may have
+        set another value with this control: remembered as lost."""
+        specs = [s.adjust for s in steps if s.adjust is not None]
+        for key, kept in list(self._kept.items()):
+            old = kept.step.adjust
+            if old is None or not any(same_control(old, s, ctx) for s in specs):
+                continue
+            del self._kept[key]
+            if kept.crossed:
+                self._kept_lost.setdefault(key, 1)
 
     def _kept_adjusts(
         self, ctx: ObsContext, screen_id: int, steps: list[RecipeStep]
     ) -> tuple[list[RecipeStep], bool]:
         """The kept adjusts a recipe starting on this screen does not repeat, and
-        whether some were left out, their control being out of sight."""
+        whether the recipe still lacks some: their control is out of sight, or was
+        reused for another value (lost)."""
         if self._kept_screen != screen_id:
-            self._kept.clear()
+            self._forget_kept()
         self._drop_same_control(ctx, steps)
-        given = {(s.adjust.target_template, s.adjust.part) for s in steps if s.adjust}
+        given = Counter(
+            (s.adjust.target_template, s.adjust.part) for s in steps if s.adjust
+        )
         missing = [
             kept.step
             for key, kept in self._kept.items()
             if key not in given and kept.step.adjust is not None
         ]
         shown = [s for s in missing if s.adjust and moved_nodes(s.adjust, ctx)]
-        return shown, len(shown) < len(missing)
+        given.update(
+            (s.adjust.target_template, s.adjust.part) for s in shown if s.adjust
+        )
+        lost = any(given[key] < needed for key, needed in self._kept_lost.items())
+        return shown, lost or len(shown) < len(missing)
 
     def _leave_kept(self, ctx: ObsContext) -> None:
         """Once another goal step led to a screen that is no obstacle, the kept
@@ -599,7 +660,7 @@ class Adjusting:
         if ctx.screen.id == self._kept_screen:
             self._kept_left = False
         elif self._kept_left and not ctx.screen.is_obstacle:
-            self._kept.clear()
+            self._forget_kept()
 
     # ---- display (text values) ---------------------------------------------------------
 

@@ -178,6 +178,7 @@ class Run(Serving, Adjusting, Discovery, Generation, Queries, Replays, Instances
         # adjusts done or put off on this screen, until another goal step worked
         self._kept: dict[tuple[str, str], KeptAdjust] = {}
         self._kept_screen: int | None = None
+        self._kept_lost: dict[tuple[str, str], int] = {}
         self._kept_left = False  # another goal step made that screen change
 
     # ---- public API ------------------------------------------------------------------

@@ -21,7 +21,6 @@ from adb_atlas.recipe import RecipeStep
 
 if TYPE_CHECKING:
     from adb_atlas.atlas import AtlasConfig
-    from adb_atlas.engine.adjusting import KeptAdjust
 
 
 class Serving:
@@ -46,7 +45,6 @@ class Serving:
     _resolvables: dict[str, ResolvableSpec]
     _needs: dict[str, tuple[MissingVariable, str | None]]
     _need_resume: str | None
-    _kept: dict[tuple[str, str], KeptAdjust]
     _kept_screen: int | None
 
     if TYPE_CHECKING:
@@ -60,6 +58,8 @@ class Serving:
             source: Source,
             fresh: serve.Fresh | None,
         ) -> Action: ...
+        def _forget_kept(self) -> None: ...
+        def _cross_kept(self) -> None: ...
         def _mark_served(self, recipe: Recipe) -> None: ...
         def _ensure_generated(self, ctx: ObsContext, names: set[str]) -> None: ...
         def _note_typed(self, ctx: ObsContext, template: str | None) -> None: ...
@@ -174,12 +174,11 @@ class Serving:
                 ctx,
             )
         self._emit(action, ctx, policy_id=recipe.policy_id, pos=pos, step=step)
-        if (
-            recipe.scope == "goal"
-            and step.type != "need_variable"
-            and ctx.screen.id != self._kept_screen
-        ):
-            self._kept.clear()  # the goal goes on elsewhere (task 22)
+        if recipe.scope == "goal" and step.type != "need_variable":  # task 22
+            if ctx.screen.id != self._kept_screen:
+                self._forget_kept()  # the goal goes on elsewhere
+            else:
+                self._cross_kept()
         if step.type == "type_text":
             self._note_typed(ctx, step.text_template)
         assert self._last_row is not None
