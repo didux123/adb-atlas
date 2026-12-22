@@ -133,3 +133,7 @@ uv run ruff check .
 ```
 
 Les tests ne demandent ni téléphone ni clé d'IA. Ceux de PostgreSQL sont sautés sans `ATLAS_TEST_PG_URL`.
+
+## Licence
+
+[MIT](LICENSE)

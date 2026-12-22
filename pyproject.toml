@@ -3,6 +3,8 @@ name = "adb-atlas"
 version = "0.1.0"
 description = "Navigation brain (atlas of screens) for ADB-driven Android automation"
 readme = "README.md"
+license = "MIT"
+license-files = ["LICENSE"]
 authors = [
     { name = "maxence", email = "93718278+didux123@users.noreply.github.com" }
 ]
