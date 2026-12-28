@@ -73,6 +73,15 @@ export ATLAS_MODEL=anthropic/claude-sonnet-5-6       ANTHROPIC_API_KEY=...
 export ATLAS_MODEL=ollama/llama3.2-vision            OLLAMA_API_BASE=http://localhost:11434
 ```
 
+Chaîne de repli : plusieurs modèles séparés par des virgules. Le premier
+qui répond est conservé ; un fournisseur tombé (auth, quota, 5xx, réseau)
+fait avancer vers le suivant, et le modèle qui marche reste utilisé pour
+les pas suivants.
+
+```bash
+export ATLAS_MODEL=mistral/mistral-5-flash,gemini/gemini-2.5-flash
+```
+
 Atlas parle aux modèles par [LiteLLM](https://docs.litellm.ai/docs/providers) : tout fournisseur qu'il prend en charge s'utilise de la même façon. Les essais sur vrai téléphone ont été faits avec Mistral jusqu'ici ; vos retours sur d'autres modèles sont bienvenus. Si votre modèle ne lit pas les images, mettez `ATLAS_VISION=0`.
 
 ## L'intégrer à votre outil

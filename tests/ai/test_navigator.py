@@ -340,3 +340,109 @@ def test_single_model_chain_unchanged(monkeypatch):
     nav = LiteLLMNavigator("mistral/x")
     nav.decide(make_req())
     assert calls[0]["model"] == "mistral/x"
+
+
+def test_model_chain_resets_json_mode_after_fallback(monkeypatch):
+    """Jumeau du test température : le refus du JSON mode est une bizarrerie
+    du modèle mort. Scénario : A refuse response_format mais répond en plain
+    (json_mode mémorisé à False), PUIS A tombe — le repli B doit retrouver
+    SON mode JSON, pas rester handicapé en plain pour la vie du navigator."""
+    err = litellm.BadRequestError("response_format unsupported", "x", "p")
+    calls = []
+    down = {"a": False}
+
+    def completion(**kw):
+        calls.append(kw)
+        if kw["model"] == "a/model":
+            if "response_format" in kw:
+                raise err
+            if down["a"]:
+                raise RuntimeError("now down")
+            return fake_resp(VALID_JSON)
+        return fake_resp(VALID_JSON)
+
+    monkeypatch.setattr(litellm, "completion", completion)
+    nav = LiteLLMNavigator("a/model,b/model")
+    nav.decide(make_req())  # A : refuse response_format → plain → OK
+    assert nav.json_mode is False  # mémorisé pour A
+    down["a"] = True
+    assert nav.decide(make_req()).screen_name == "Liste"  # A down → repli B
+    assert calls[-1]["model"] == "b/model"
+    assert calls[-1]["response_format"] == {"type": "json_object"}
+
+
+def test_empty_model_chain_raises():
+    with pytest.raises(ValueError):
+        LiteLLMNavigator("")
+    with pytest.raises(ValueError):
+        LiteLLMNavigator(" , , ")
+
+
+def test_model_chain_dedupes_repeated_models(monkeypatch):
+    """« a,a » ne doit pas re-tenter le même provider mort deux fois."""
+    calls = []
+    patch(monkeypatch, [RuntimeError("down"), VALID_JSON], calls)
+    nav = LiteLLMNavigator("a,a,b")
+    assert nav.decide(make_req()).screen_name == "Liste"
+    assert [c["model"] for c in calls] == ["a", "b"]
+
+
+def test_model_chain_fallback_logs_warning(monkeypatch, caplog):
+    import logging
+
+    with caplog.at_level(logging.WARNING, logger="adb_atlas.ai.navigator"):
+        calls = []
+        patch(monkeypatch, [RuntimeError("down"), VALID_JSON], calls)
+        nav = LiteLLMNavigator("a/model,b/model")
+        nav.decide(make_req())
+    assert "a/model" in caplog.text and "b/model" in caplog.text
+
+
+def test_model_chain_concurrent_outage_both_threads_survive(monkeypatch):
+    """Panne réelle = tous les appels en vol échouent EN MÊME TEMPS. Barrière
+    dans le fake : les deux threads sont prouvés en vol sur le primaire quand
+    il meurt. Chaque thread doit finir sur le repli — aucun échec spurieux,
+    même si la bascule a été faite par l'autre thread."""
+    import threading
+
+    barrier = threading.Barrier(2, timeout=10)
+    calls = []
+    lock = threading.Lock()
+
+    def completion(**kw):
+        with lock:
+            calls.append(kw["model"])
+        if kw["model"] == "a/model":
+            barrier.wait()  # les deux threads sont en vol sur le primaire
+            raise RuntimeError("primary down")
+        return fake_resp(VALID_JSON)
+
+    monkeypatch.setattr(litellm, "completion", completion)
+    nav = LiteLLMNavigator("a/model,b/model")
+    results = []
+    errors = []
+
+    def run():
+        try:
+            results.append(nav.decide(make_req()).screen_name)
+        except Exception as exc:
+            errors.append(f"{type(exc).__name__}: {exc}")
+
+    threads = [threading.Thread(target=run) for _ in range(2)]
+    for t in threads:
+        t.start()
+    for t in threads:
+        t.join()
+    assert errors == []
+    assert sorted(results) == ["Liste", "Liste"]
+    assert calls.count("a/model") == 2
+    assert calls.count("b/model") == 2
+
+
+def test_model_chain_normalizes_whitespace_and_duplicates(monkeypatch):
+    calls = []
+    patch(monkeypatch, [RuntimeError("down"), VALID_JSON], calls)
+    nav = LiteLLMNavigator("  a , a , b ")
+    assert nav.models == ["a", "b"]
+    assert nav.decide(make_req()).screen_name == "Liste"
+    assert [c["model"] for c in calls] == ["a", "b"]

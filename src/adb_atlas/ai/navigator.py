@@ -1,8 +1,11 @@
 """Navigator backed by LiteLLM (Mistral, Gemini, OpenAI, Anthropic, Ollama, ...)."""
 
+import logging
 import re
+import threading
 import time
 from collections.abc import Sequence
+from dataclasses import dataclass
 
 import litellm
 from pydantic import ValidationError
@@ -21,6 +24,8 @@ from adb_atlas.contract import GenerateSpec, VariableValue
 from adb_atlas.instance import instance_error, invalid_templates, unknown_names
 from adb_atlas.templates import literal_leaks
 
+logger = logging.getLogger(__name__)
+
 _FENCE = re.compile(
     r"^\s*```(?:json)?\s*\n?(.*?)\n?\s*```\s*$", re.DOTALL | re.IGNORECASE
 )
@@ -33,6 +38,16 @@ def _strip_fences(content: str) -> str:
 
 def _ms(started: float) -> int:
     return int((time.monotonic() - started) * 1000)
+
+
+@dataclass
+class _ModelQuirks:
+    """Bizarreries apprises d'un modèle PRÉCIS (refus de la température,
+    refus du mode JSON) : elles ne fuient jamais vers un autre modèle de
+    la chaîne, ni par un repli, ni par une écriture concurrente."""
+
+    send_temperature: bool = True
+    json_mode: bool = True
 
 
 class LiteLLMNavigator(PerThreadTrace):
@@ -48,13 +63,24 @@ class LiteLLMNavigator(PerThreadTrace):
         # Chaîne de modèles séparés par des virgules : le premier qui répond
         # gagne, les suivants servent de repli quand un provider tombe
         # (auth, quota, 5xx, réseau). Un seul modèle = comportement inchangé.
-        self.models = [m.strip() for m in model.split(",") if m.strip()] or [model]
+        # Dédoublonnée : re-tenter le même provider mort ne sert à rien.
+        self.models = list(dict.fromkeys(m.strip() for m in model.split(",") if m.strip()))
+        if not self.models:
+            raise ValueError(
+                "model string contains no model names (got: %r)" % (model,)
+            )
         self._model_idx = 0
+        # Un navigator est partagé entre threads (un Atlas, plusieurs runs) :
+        # l'avancée dans la chaîne — seule mutation de repli — est sous verrou.
+        self._chain_lock = threading.Lock()
         self.vision = vision
         self.max_retries = max_retries
         self.temperature = temperature
-        self.json_mode = json_mode
-        self._send_temperature = True  # False once the provider refused it
+        # État par modèle : chaque modèle garde SES bizarreries, initialisées
+        # des réglages du constructeur.
+        self._quirks: dict[str, _ModelQuirks] = {
+            m: _ModelQuirks(json_mode=json_mode) for m in self.models
+        }
         # LiteLLM prints "Provider List" / "Give Feedback" banners to stdout
         litellm.suppress_debug_info = True
 
@@ -62,6 +88,11 @@ class LiteLLMNavigator(PerThreadTrace):
     def model(self) -> str:
         """The active model: the last one that answered, primary at first."""
         return self.models[self._model_idx]
+
+    @property
+    def json_mode(self) -> bool:
+        """JSON mode of the active model (a provider may have refused it)."""
+        return self._quirks[self.model].json_mode
 
     def decide(self, req: NavigatorRequest) -> NavigatorResponse:
         trace = AiCallTrace(model=self.model)
@@ -95,32 +126,47 @@ class LiteLLMNavigator(PerThreadTrace):
     def _complete(self, messages: list[dict], trace: AiCallTrace) -> str:
         """One answer's text across the model chain. A provider rejecting the
         JSON-mode params gets a free param-less retry, remembered for this
-        navigator (json_mode turned off). One rejecting only the temperature
-        (reasoning models) gets a free retry without it first, remembered too:
-        JSON mode is kept. A provider that stays down (auth, quota, 5xx,
-        réseau) advances to the next model of the chain — sticky: the working
-        model is kept for the following steps, the dead one is not re-tried
-        at every call."""
+        navigator (json_mode turned off for THAT model). One rejecting only
+        the temperature (reasoning models) gets a free retry without it
+        first, remembered too: JSON mode is kept. A provider that stays down
+        (auth, quota, 5xx, réseau) advances to the next model of the chain —
+        sticky: the working model is kept for the following steps, the dead
+        one is not re-tried at every call. Thread contract: a thread failing on a model the chain has
+        already left replays on the current sticky model; the advance
+        itself is atomic."""
         while True:
             try:
                 return self._complete_one(messages, trace)
-            except NavigatorError:
-                if self._model_idx >= len(self.models) - 1:
-                    raise
-                self._model_idx += 1
-                # Le refus de température est une bizarrerie du modèle mort,
-                # pas du suivant : le drapeau repart à zéro.
-                self._send_temperature = True
-                trace.model = self.model
+            except NavigatorError as exc:
+                failed_model = getattr(exc, "failed_model", None)
+                with self._chain_lock:
+                    if failed_model is not None and failed_model != self.model:
+                        # Un autre thread a déjà fait avancer la chaîne :
+                        # on rejoue sur le modèle sticky courant (sain).
+                        trace.model = self.model
+                        continue
+                    if self._model_idx >= len(self.models) - 1:
+                        raise
+                    dead = self.model
+                    self._model_idx += 1
+                    trace.model = self.model
+                    alive = self.model
+                logger.warning(
+                    "model %s failed, falling back to %s", dead, alive
+                )
 
     def _complete_one(self, messages: list[dict], trace: AiCallTrace) -> str:
-        plain = not self.json_mode
+        # Modèle résolu UNE fois par _complete_one : une bascule concurrente
+        # ne peut pas changer de modèle au milieu des retries paramètres.
+        model = self.model
+        quirks = self._quirks[model]
+        plain = not quirks.json_mode
         while True:
             attempt = AiAttempt()
             trace.attempts.append(attempt)
             started = time.monotonic()
             try:
-                resp = self._call(messages, plain)
+                resp = self._call(model, messages, plain, quirks.send_temperature)
                 content = resp.choices[0].message.content or ""
             except Exception as exc:
                 attempt.error = f"{type(exc).__name__}: {exc}"
@@ -131,26 +177,30 @@ class LiteLLMNavigator(PerThreadTrace):
                 if (
                     rejected
                     and not plain
-                    and self._send_temperature
+                    and quirks.send_temperature
                     and "temperature" in str(exc).lower()
                 ):
-                    self._send_temperature = False  # free retry too
+                    quirks.send_temperature = False  # free retry too
                     continue
                 if rejected and not plain:
                     plain = True  # free retry, not counted in max_retries
                     continue
-                raise NavigatorError(f"LLM call failed: {exc}") from exc
+                nav_error = NavigatorError(f"LLM call failed: {exc}")
+                nav_error.failed_model = model
+                raise nav_error from exc
             attempt.latency_ms = _ms(started)
             attempt.raw_response = content
-            if plain and self.json_mode:  # the plain call worked: params were the issue
-                self.json_mode = False
+            if plain and quirks.json_mode:  # the plain call worked: params were the issue
+                quirks.json_mode = False
             return content
 
-    def _call(self, messages: list[dict], plain: bool):
-        kwargs: dict = {"model": self.model, "messages": messages, "drop_params": True}
+    def _call(
+        self, model: str, messages: list[dict], plain: bool, send_temperature: bool
+    ):
+        kwargs: dict = {"model": model, "messages": messages, "drop_params": True}
         if not plain:
             kwargs["response_format"] = {"type": "json_object"}
-            if self._send_temperature:
+            if send_temperature:
                 kwargs["temperature"] = self.temperature
         return litellm.completion(**kwargs)
 

@@ -50,7 +50,7 @@ export ATLAS_TEST_PG_URL=postgresql+psycopg://atlas:atlas@localhost:54329/postgr
 | Variable | Role |
 |---|---|
 | `ATLAS_DB_URL` | SQLAlchemy URL of the database (required), e.g. `postgresql+psycopg://atlas:atlas@localhost:54329/atlas` |
-| `ATLAS_MODEL` | AI model in LiteLLM's `provider/model` format. Not needed for graph navigation |
+| `ATLAS_MODEL` | AI model in LiteLLM's `provider/model` format, or a comma-separated fallback chain (`mistral/mistral-5-flash,gemini/gemini-2.5-flash`): the first provider that answers is kept. Not needed for graph navigation |
 | `ATLAS_VISION` | `1` (default) also sends the screenshot to the AI; `0` for a model without image support |
 
 Provider keys go in **each provider's standard variable** (Atlas does not read them itself).
