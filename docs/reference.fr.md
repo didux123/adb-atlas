@@ -53,7 +53,7 @@ export ATLAS_TEST_PG_URL=postgresql+psycopg://atlas:atlas@localhost:54329/postgr
 | Variable | Rôle |
 |---|---|
 | `ATLAS_DB_URL` | URL SQLAlchemy de la base (obligatoire), ex. `postgresql+psycopg://atlas:atlas@localhost:54329/atlas` |
-| `ATLAS_MODEL` | modèle IA au format LiteLLM `fournisseur/modèle`. Inutile pour la navigation par le graphe |
+| `ATLAS_MODEL` | modèle IA au format LiteLLM `fournisseur/modèle`, ou une chaîne de repli séparée par des virgules (`mistral/mistral-5-flash,gemini/gemini-2.5-flash`) : le premier fournisseur qui répond est conservé. Inutile pour la navigation par le graphe |
 | `ATLAS_VISION` | `1` (défaut) envoie aussi la capture à l'IA ; `0` pour un modèle sans images |
 
 Les clés des fournisseurs se mettent dans **la variable standard de chaque fournisseur** (Atlas ne les lit pas lui-même).

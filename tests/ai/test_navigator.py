@@ -340,3 +340,97 @@ def test_single_model_chain_unchanged(monkeypatch):
     nav = LiteLLMNavigator("mistral/x")
     nav.decide(make_req())
     assert calls[0]["model"] == "mistral/x"
+
+
+def test_model_chain_resets_json_mode_after_fallback(monkeypatch):
+    """Jumeau du test température : le refus du JSON mode est une bizarrerie
+    du modèle mort. Scénario : A refuse response_format mais répond en plain
+    (json_mode mémorisé à False), PUIS A tombe — le repli B doit retrouver
+    SON mode JSON, pas rester handicapé en plain pour la vie du navigator."""
+    err = litellm.BadRequestError("response_format unsupported", "x", "p")
+    calls = []
+    down = {"a": False}
+
+    def completion(**kw):
+        calls.append(kw)
+        if kw["model"] == "a/model":
+            if "response_format" in kw:
+                raise err
+            if down["a"]:
+                raise RuntimeError("now down")
+            return fake_resp(VALID_JSON)
+        return fake_resp(VALID_JSON)
+
+    monkeypatch.setattr(litellm, "completion", completion)
+    nav = LiteLLMNavigator("a/model,b/model")
+    nav.decide(make_req())  # A : refuse response_format → plain → OK
+    assert nav.json_mode is False  # mémorisé pour A
+    down["a"] = True
+    assert nav.decide(make_req()).screen_name == "Liste"  # A down → repli B
+    assert calls[-1]["model"] == "b/model"
+    assert calls[-1]["response_format"] == {"type": "json_object"}
+
+
+def test_empty_model_chain_raises():
+    with pytest.raises(ValueError):
+        LiteLLMNavigator("")
+    with pytest.raises(ValueError):
+        LiteLLMNavigator(" , , ")
+
+
+def test_model_chain_dedupes_repeated_models(monkeypatch):
+    """« a,a » ne doit pas re-tenter le même provider mort deux fois."""
+    calls = []
+    patch(monkeypatch, [RuntimeError("down"), VALID_JSON], calls)
+    nav = LiteLLMNavigator("a,a,b")
+    assert nav.decide(make_req()).screen_name == "Liste"
+    assert [c["model"] for c in calls] == ["a", "b"]
+
+
+def test_model_chain_fallback_logs_warning(monkeypatch, caplog):
+    import logging
+
+    with caplog.at_level(logging.WARNING, logger="adb_atlas.ai.navigator"):
+        calls = []
+        patch(monkeypatch, [RuntimeError("down"), VALID_JSON], calls)
+        nav = LiteLLMNavigator("a/model,b/model")
+        nav.decide(make_req())
+    assert "a/model" in caplog.text and "b/model" in caplog.text
+
+
+def test_model_chain_concurrent_decides_single_fallback(monkeypatch):
+    """Un navigator partagé entre threads : le repli doit avancer une seule
+    fois, chaque thread doit finir sur le modèle qui marche."""
+    import threading
+
+    calls = []
+    lock = threading.Lock()
+    failures = {"a/model": 2}  # le primaire échoue 2 fois puis... il est mort :
+    # dans ce scénario il échoue TOUJOURS, le repli doit absorber les 2 threads.
+
+    def completion(**kw):
+        with lock:
+            calls.append(kw["model"])
+        if kw["model"] == "a/model":
+            raise RuntimeError("down")
+        return fake_resp(VALID_JSON)
+
+    monkeypatch.setattr(litellm, "completion", completion)
+    nav = LiteLLMNavigator("a/model,b/model")
+    results = []
+
+    def run():
+        try:
+            results.append(nav.decide(make_req()).screen_name)
+        except Exception as exc:  # pragma: no cover - échec = échec du test
+            results.append(f"ERR:{exc}")
+
+    threads = [threading.Thread(target=run) for _ in range(2)]
+    for t in threads:
+        t.start()
+    for t in threads:
+        t.join()
+    assert results == ["Liste", "Liste"]
+    # exactement UNE bascule : a est tenté par les deux threads au départ,
+    # puis tout le monde finit sur b.
+    assert calls.count("b/model") == 2
