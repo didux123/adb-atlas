@@ -45,7 +45,11 @@ class LiteLLMNavigator(PerThreadTrace):
         json_mode: bool = True,
     ) -> None:
         super().__init__()  # last_call: trace of the latest decide, per thread
-        self.model = model
+        # Chaîne de modèles séparés par des virgules : le premier qui répond
+        # gagne, les suivants servent de repli quand un provider tombe
+        # (auth, quota, 5xx, réseau). Un seul modèle = comportement inchangé.
+        self.models = [m.strip() for m in model.split(",") if m.strip()] or [model]
+        self._model_idx = 0
         self.vision = vision
         self.max_retries = max_retries
         self.temperature = temperature
@@ -53,6 +57,11 @@ class LiteLLMNavigator(PerThreadTrace):
         self._send_temperature = True  # False once the provider refused it
         # LiteLLM prints "Provider List" / "Give Feedback" banners to stdout
         litellm.suppress_debug_info = True
+
+    @property
+    def model(self) -> str:
+        """The active model: the last one that answered, primary at first."""
+        return self.models[self._model_idx]
 
     def decide(self, req: NavigatorRequest) -> NavigatorResponse:
         trace = AiCallTrace(model=self.model)
@@ -84,10 +93,27 @@ class LiteLLMNavigator(PerThreadTrace):
         )
 
     def _complete(self, messages: list[dict], trace: AiCallTrace) -> str:
-        """One answer's text. A provider rejecting the JSON-mode params gets a free
-        param-less retry, remembered for this navigator (json_mode turned off). One
-        rejecting only the temperature (reasoning models) gets a free retry
-        without it first, remembered too: JSON mode is kept."""
+        """One answer's text across the model chain. A provider rejecting the
+        JSON-mode params gets a free param-less retry, remembered for this
+        navigator (json_mode turned off). One rejecting only the temperature
+        (reasoning models) gets a free retry without it first, remembered too:
+        JSON mode is kept. A provider that stays down (auth, quota, 5xx,
+        réseau) advances to the next model of the chain — sticky: the working
+        model is kept for the following steps, the dead one is not re-tried
+        at every call."""
+        while True:
+            try:
+                return self._complete_one(messages, trace)
+            except NavigatorError:
+                if self._model_idx >= len(self.models) - 1:
+                    raise
+                self._model_idx += 1
+                # Le refus de température est une bizarrerie du modèle mort,
+                # pas du suivant : le drapeau repart à zéro.
+                self._send_temperature = True
+                trace.model = self.model
+
+    def _complete_one(self, messages: list[dict], trace: AiCallTrace) -> str:
         plain = not self.json_mode
         while True:
             attempt = AiAttempt()
