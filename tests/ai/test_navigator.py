@@ -398,39 +398,51 @@ def test_model_chain_fallback_logs_warning(monkeypatch, caplog):
     assert "a/model" in caplog.text and "b/model" in caplog.text
 
 
-def test_model_chain_concurrent_decides_single_fallback(monkeypatch):
-    """Un navigator partagé entre threads : le repli doit avancer une seule
-    fois, chaque thread doit finir sur le modèle qui marche."""
+def test_model_chain_concurrent_outage_both_threads_survive(monkeypatch):
+    """Panne réelle = tous les appels en vol échouent EN MÊME TEMPS. Barrière
+    dans le fake : les deux threads sont prouvés en vol sur le primaire quand
+    il meurt. Chaque thread doit finir sur le repli — aucun échec spurieux,
+    même si la bascule a été faite par l'autre thread."""
     import threading
 
+    barrier = threading.Barrier(2, timeout=10)
     calls = []
     lock = threading.Lock()
-    failures = {"a/model": 2}  # le primaire échoue 2 fois puis... il est mort :
-    # dans ce scénario il échoue TOUJOURS, le repli doit absorber les 2 threads.
 
     def completion(**kw):
         with lock:
             calls.append(kw["model"])
         if kw["model"] == "a/model":
-            raise RuntimeError("down")
+            barrier.wait()  # les deux threads sont en vol sur le primaire
+            raise RuntimeError("primary down")
         return fake_resp(VALID_JSON)
 
     monkeypatch.setattr(litellm, "completion", completion)
     nav = LiteLLMNavigator("a/model,b/model")
     results = []
+    errors = []
 
     def run():
         try:
             results.append(nav.decide(make_req()).screen_name)
-        except Exception as exc:  # pragma: no cover - échec = échec du test
-            results.append(f"ERR:{exc}")
+        except Exception as exc:
+            errors.append(f"{type(exc).__name__}: {exc}")
 
     threads = [threading.Thread(target=run) for _ in range(2)]
     for t in threads:
         t.start()
     for t in threads:
         t.join()
-    assert results == ["Liste", "Liste"]
-    # exactement UNE bascule : a est tenté par les deux threads au départ,
-    # puis tout le monde finit sur b.
+    assert errors == []
+    assert sorted(results) == ["Liste", "Liste"]
+    assert calls.count("a/model") == 2
     assert calls.count("b/model") == 2
+
+
+def test_model_chain_normalizes_whitespace_and_duplicates(monkeypatch):
+    calls = []
+    patch(monkeypatch, [RuntimeError("down"), VALID_JSON], calls)
+    nav = LiteLLMNavigator("  a , a , b ")
+    assert nav.models == ["a", "b"]
+    assert nav.decide(make_req()).screen_name == "Liste"
+    assert [c["model"] for c in calls] == ["a", "b"]
