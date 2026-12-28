@@ -74,6 +74,7 @@ public class LabActivity extends Activity {
 
   // ---- situations
   void show(String name) {
+    if (name.startsWith("settings")) { settings(); return; }
     switch (name) {
       case "home": page("Atlas Lab"); root.addView(text("Start with --es case <name>", 16)); break;
 
@@ -334,6 +335,87 @@ public class LabActivity extends Activity {
     }));
     root.addView(l);
     log("chat " + who);
+  }
+
+  // ---- a long settings menu, its pages all built alike (as Android's own are)
+  final Map<String, String[]> pages = new LinkedHashMap<>();
+  final Map<String, String> values = new HashMap<>(); // "on", "off" or the choice
+  Runnable up; // where Back leads
+  int menuAt, menuTop;
+
+  void settings() {
+    String[][] all = {
+        {"Account", "Private profile=off", "Show my e-mail=off"},
+        {"Notifications", "New releases=on", "Concerts near me=off"},
+        {"Playback", "Gapless playback=on", "Same volume for all tracks=on"},
+        {"Data saving", "Data saver=" + (v == 2 ? "on" : "off")},
+        {"Language", "Use the phone's language=on"},
+        {"Devices", "Show nearby speakers=on"},
+        {"Audio quality", "Wi-Fi streaming quality=Very high", "Mobile data streaming quality=Very high"},
+        {"Privacy", "Private session=off", "Share crash reports=off"},
+        {"Social", "Show what I play=off"},
+        {"Display", "Dark theme=on", "Large covers=off"},
+        {"Downloads", "Remove songs after listening=off", "Download over mobile data=on"},
+        {"Car mode", "Open in the car=off"},
+        {"Videos", "Subtitles=off", "Play videos over mobile data=on"},
+        {"Alarm", "Wake up with music=off"},
+        {"Storage", "Keep covers on the SD card=off"},
+        {"Accessibility", "Reduce animations=off"},
+        {"About", "Beta versions=off"},
+    };
+    List<String[]> order = new ArrayList<>(Arrays.asList(all));
+    if (v == 2) { Collections.reverse(order); order.add(2, new String[] {"Friends", "Suggest friends=off"}); }
+    for (String[] one : order) {
+      String[] names = new String[one.length - 1];
+      for (int i = 1; i < one.length; i++) { String[] kv = one[i].split("="); names[i - 1] = kv[0]; values.put(kv[0], kv[1]); }
+      pages.put(one[0], names);
+    }
+    settingsMenu();
+  }
+
+  void settingsMenu() {
+    page("Settings");
+    up = null;
+    List<String> names = new ArrayList<>(pages.keySet());
+    names.add("Log out");
+    ListView l = list(names, n -> { LinearLayout r = id(column(), R.id.row); r.addView(id(text(n, 20), R.id.title)); r.addView(text(" ", 12)); return r; });
+    l.setSelectionFromTop(menuAt, menuTop); // comes back where it was
+    l.setOnItemClickListener((p, x, i, n) -> {
+      menuAt = l.getFirstVisiblePosition();
+      menuTop = l.getChildAt(0).getTop();
+      if (names.get(i).equals("Log out")) { log("logged out"); page("Welcome"); root.addView(text("You are logged out", 20)); }
+      else settingsPage(names.get(i));
+    });
+  }
+
+  void settingsPage(String name) {
+    page(name);
+    up = this::settingsMenu;
+    list(Arrays.asList(pages.get(name)), n -> {
+      String now = values.get(n);
+      if (now.equals("on") || now.equals("off")) {
+        Switch s = id(new Switch(this), R.id.notify);
+        s.setText(n);
+        s.setPadding(dp(16), dp(20), dp(16), dp(20));
+        s.setChecked(now.equals("on"));
+        s.setOnCheckedChangeListener((x, on) -> { values.put(n, on ? "on" : "off"); log(n + (on ? " on" : " off")); });
+        return s;
+      }
+      LinearLayout r = id(column(), R.id.row);
+      TextView shown = id(text(now, 14), R.id.subtitle);
+      r.addView(id(text(n, 18), R.id.title)); r.addView(shown);
+      r.setOnClickListener(x -> {
+        String[] choices = {"Low", "Normal", "High", "Very high"};
+        new AlertDialog.Builder(this).setTitle(n)
+            .setSingleChoiceItems(choices, Arrays.asList(choices).indexOf(values.get(n)), (d, i) -> { values.put(n, choices[i]); shown.setText(choices[i]); log(n + " " + choices[i]); d.dismiss(); })
+            .setNegativeButton("Cancel", null).show();
+      });
+      return r;
+    });
+  }
+
+  @Override public void onBackPressed() {
+    if (up != null) up.run(); else super.onBackPressed();
   }
 
   void onboarding(int n) { // the same page several times, one button

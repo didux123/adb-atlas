@@ -218,7 +218,7 @@ def test_request_content(atlas_factory):
     assert any("start_chat_fab" in line for line in first.elements)
     assert first.history == [] and first.previous_screen is None
     assert second.previous_screen == "Liste"
-    assert second.history == ["Liste: tap "]
+    assert second.history == ['Liste: tap "Discuter | Démarrer une discussion"']
 
 
 def test_history_keeps_last_ten(atlas_factory):
@@ -230,7 +230,7 @@ def test_history_keeps_last_ten(atlas_factory):
         assert run.next_step(obs(pages[i % 2])).type == "back"
     assert len(nav.requests) == 13
     assert len(nav.requests[-1].history) == 10
-    assert nav.requests[-1].history[-1] == "Écran: back "
+    assert nav.requests[-1].history[-1] == "Écran: back"
 
 
 # ---- selectors -------------------------------------------------------------------

@@ -196,7 +196,7 @@ def test_extend_without_screen_instance_keeps_the_nodes(atlas_factory, store):
     screen = run.next_step(conv(EMPTY, "06 00 00 00 00", up="06 00 00 00 00")).screen_id
     run.report(Outcome(ok=True))
     tap = run.next_step(conv(FILLED, "06 00 00 00 00", up="06 00 00 00 00"))
-    assert tap.type == "tap" and "recipe finished" in nav.requests[-1].hint
+    assert tap.type == "tap" and "the step worked" in nav.requests[-1].hint
     p = active(store, screen)
     assert len(p["recipe"]) == 2
     assert p["instance_nodes"][0]["selector"]["resource_id"].endswith(

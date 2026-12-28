@@ -23,6 +23,13 @@ ATLAS = Path(sys.executable).parent / "atlas"
 SIGN_UP = {"name": "Ana Silva", "email": "ana@example.com"}
 SIGN_UP_2 = {"name": "Bob Stone", "email": "bob@example.org"}
 
+SAVE_DATA = [
+    "Data saver on",
+    "Download over mobile data off",
+    "Mobile data streaming quality Low",
+    "Play videos over mobile data off",
+]
+
 # case: (goal, [(variant, variables, the exact events the app must log)])
 CASES: dict[str, tuple[str, list[tuple[int, dict[str, str], list[str]]]]] = {
     "dialog": (
@@ -133,6 +140,27 @@ CASES: dict[str, tuple[str, list[tuple[int, dict[str, str], list[str]]]]] = {
         "Skip the ad to reach the game. Never open the ad.",
         [(1, {}, ["ad skipped"]), (1, {}, ["ad skipped"]), (2, {}, ["ad skipped"])],
     ),
+    # a long menu and its pages: one big goal, then the same thing cut in small ones
+    "settings_all": (
+        "Change every setting of this app that lowers its mobile data use, and no other",
+        [(1, {}, SAVE_DATA), (1, {}, SAVE_DATA), (2, {}, SAVE_DATA[1:])],
+    ),
+    "settings_saver": (
+        "Turn on the data saver in the settings",
+        [(1, {}, ["Data saver on"]), (1, {}, ["Data saver on"]), (2, {}, [])],
+    ),
+    "settings_quality": (
+        "In the settings, set the streaming quality over mobile data to Low",
+        [(v, {}, ["Mobile data streaming quality Low"]) for v in (1, 1, 2)],
+    ),
+    "settings_downloads": (
+        "In the settings, forbid downloads over mobile data",
+        [(v, {}, ["Download over mobile data off"]) for v in (1, 1, 2)],
+    ),
+    "settings_videos": (
+        "In the settings, forbid videos over mobile data",
+        [(v, {}, ["Play videos over mobile data off"]) for v in (1, 1, 2)],
+    ),
 }  # fmt: skip
 
 
@@ -169,7 +197,8 @@ def visit(serial: str, case: str, goal: str, variant: int, given: dict[str, str]
     adb(serial, "shell", "am", "start", "-W", "-n", "dev.atlas.lab/.LabActivity",
         "--es", "case", case, "--ei", "v", str(variant), "--es", "visit", mark.split()[1])  # fmt: skip
     time.sleep(1.2)
-    command = [str(ATLAS), "run", "--device", serial, "--goal", goal, "--max-steps", "25", "--verbose"]  # fmt: skip
+    steps, limit = (80, 420) if case == "settings_all" else (25, 150)
+    command = [str(ATLAS), "run", "--device", serial, "--goal", goal, "--max-steps", str(steps), "--verbose"]  # fmt: skip
     for name, value in given.items():
         command += ["--var", f"{name}={value}"]
     if case == "form":
@@ -179,7 +208,7 @@ def visit(serial: str, case: str, goal: str, variant: int, given: dict[str, str]
     start = time.monotonic()
     try:
         out = subprocess.run(
-            command, check=False, capture_output=True, text=True, timeout=150
+            command, check=False, capture_output=True, text=True, timeout=limit
         ).stdout
     except subprocess.TimeoutExpired as exc:
         out = (exc.stdout or b"").decode() + "\nTIMEOUT"
@@ -202,6 +231,8 @@ def main() -> int:
         goal, visits = CASES[case]
         for n, (variant, given, expected) in enumerate(visits, 1):
             events, calls, seconds, out = visit(serial, case, goal, variant, given)
+            if case == "settings_all":  # any order will do
+                events.sort()
             ok = events == expected and "goal" in out.splitlines()[-1]
             bad += not ok
             print(f"{'ok  ' if ok else 'FAIL'} {case} #{n} v{variant}  AI {calls}  {seconds}s", flush=True)  # fmt: skip

@@ -17,3 +17,5 @@ uv run python lab/run.py emulator-5554 switch products
 Each line gives the verdict, the number of AI calls and the time. A failure also shows what was expected, what was touched, and Atlas's log. Models vary: a first visit can take another valid path.
 
 It uses its own database (`lab/lab-SERIAL.db`). The `photo` case adds two made up pictures to the device and removes them at the end.
+
+The `settings_*` cases are a long menu whose pages look alike. `settings_all` asks for several settings in one goal: it is a known limit and fails today (the AI stops after the first setting, or forgets which pages it already opened). The small ones pass or not depending on the model: "Data saver" is a tempting wrong answer.

@@ -44,7 +44,7 @@ log = logging.getLogger(__name__)
 HISTORY_SIZE = 10
 EXTEND_HINT = "recipe finished, screen unchanged — what next?"
 REWORDED_HINT = (
-    "the step worked: same screen, new text — is the goal reached, or what next?"
+    "the step worked: same screen, now changed — is the goal reached, or what next?"
 )
 QUERY_LIMIT_HINT = "query limit reached / already answered — see history, act now"
 GOAL_CHECK_HINT = "the steps meant to reach the goal were executed — is it reached?"

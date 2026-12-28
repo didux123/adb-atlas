@@ -190,6 +190,31 @@ def test_type_text_failure_never_echoes_text(fake_device):
     assert "s3cr3t" not in out.error and "exploded" not in out.error
 
 
+@pytest.mark.parametrize("helper_works", [True, False])
+def test_typing_falls_back_on_the_helper_keyboard(fake_device, helper_works):
+    """Seen on Android 16, helper keyboard not installed yet."""
+    ready = []
+
+    class RPCUnknownError(Exception):
+        pass
+
+    def send_keys(text, clear=False):
+        if not (ready and helper_works):
+            raise RPCUnknownError("NoSuchMethodException InputManager s3cr3t")
+        fake_device.calls.append(("send_keys", text))
+
+    fake_device.send_keys = send_keys
+    fake_device.set_input_ime = ready.append
+    out = driver(fake_device).execute(
+        Action(type="type_text", text="s3cr3t", target=T_EDIT, source="atlas")
+    )
+    assert ready == [True] and out.ok is helper_works
+    if helper_works:
+        assert ("send_keys", "s3cr3t") in fake_device.calls
+    else:
+        assert out.error == "type_text failed: RPCUnknownError"
+
+
 def test_app_version_cached_per_package():
     dev = FakeDevice(shell_out={"dumpsys package": "versionName=1.2\n"})
     d = driver(dev)

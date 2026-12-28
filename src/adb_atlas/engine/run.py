@@ -354,7 +354,9 @@ class Run(Serving, Adjusting, Discovery, Generation, Queries, Replays, Instances
         # a title or a message changed, the structure did not (next page of a tour)
         reworded = pending is not None and ctx.texts != pending.texts
         queried, self._queried = self._queried, False
-        self._reworded = reworded or (queried and self._reworded)
+        # a switch turned, a field filled: the step worked, never "screen unchanged"
+        switched = pending is not None and ctx.state != pending.state
+        self._reworded = reworded or switched or (queried and self._reworded)
         if (
             ctx.ident == self._ident
             and ctx.state == self._state

@@ -30,6 +30,7 @@ from adb_atlas.screen.fingerprint import Fingerprint, compute_fingerprint
 from adb_atlas.screen.parse import UiNode, compact_elements, is_dialog
 from adb_atlas.screen.selector import (
     build_selector,
+    inner_label,
     question,
     resolve_selector,
     row_of,
@@ -493,6 +494,8 @@ def cap_swipes(
     return steps
 
 
+HISTORY_LABEL = 60  # characters of a touched element's label told to the AI
+
 # selectors kept per step, place and language: an element whose label changes at each
 # visit (a date, a counter) must not add one more every time
 MAX_SELECTORS_PER_LOCALE = 3
@@ -531,9 +534,21 @@ def merge_selectors(
     return merged
 
 
-def history_line(screen_name: str | None, step: RecipeStep) -> str:
-    detail = step.field_role or step.text_template or ""
-    return f"{screen_name or '?'}: {step.type} {detail}"
+def history_line(
+    screen_name: str | None, step: RecipeStep, node: UiNode | None = None
+) -> str:
+    """What was done, for the AI: a touched element is named by its label (and the
+    state a switch had), or rows opened one after the other all look the same."""
+    details = [step.direction, step.field_role, step.text_template]
+    if node is not None and step.type in ("tap", "long_press"):
+        label = inner_label(node)
+        if len(label) > HISTORY_LABEL:
+            label = label[:HISTORY_LABEL] + "…"
+        details.append(f'"{label}"' if label else None)
+        state = switch_state(node)
+        if state is not None:
+            details.append("(was on)" if state else "(was off)")
+    return " ".join([f"{screen_name or '?'}: {step.type}", *filter(None, details)])
 
 
 # ---- observation ---------------------------------------------------------------

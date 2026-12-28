@@ -388,6 +388,16 @@ class AdbDriver:
             d.shell(["am", "force-stop", package])
             d.app_start(package)
 
+    def _type_with_helper(self, text: str) -> None:
+        """Recent Android versions (seen on 16) removed what uiautomator2 clears a
+        field with, unless its own keyboard is there: install it, type again."""
+        try:
+            self.device.set_input_ime(True)
+            self.device.send_keys(text, clear=True)
+        except Exception as e:  # noqa: BLE001
+            # never echo the message: it could contain the typed (secret) text
+            raise _TypeFailed(f"type_text failed: {type(e).__name__}") from None
+
     def _execute(self, a: Action) -> None:
         d = self.device
         if a.type in ("tap", "long_press"):
@@ -405,7 +415,9 @@ class AdbDriver:
                 if "INJECT_EVENTS" in str(e):  # MIUI: input injection off
                     raise _TypeFailed(INJECT_REFUSED) from None
                 # never echo the message: it could contain the typed (secret) text
-                raise _TypeFailed(f"type_text failed: {type(e).__name__}") from None
+                if type(e).__name__ != "RPCUnknownError":
+                    raise _TypeFailed(f"type_text failed: {type(e).__name__}") from None
+                self._type_with_helper(a.text or "")
         elif a.type == "swipe":
             if a.direction is None:
                 raise ValueError("swipe: no direction")

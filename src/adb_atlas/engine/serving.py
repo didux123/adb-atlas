@@ -66,6 +66,7 @@ class Serving:
         def _mark_served(self, recipe: Recipe) -> None: ...
         def _ensure_generated(self, ctx: ObsContext, names: set[str]) -> None: ...
         def _note_typed(self, ctx: ObsContext, template: str | None) -> None: ...
+        def _redact(self, text: str) -> str: ...
         def _masking(self) -> dict[str, VariableValue]: ...
         def _generatable_need(
             self, ctx: ObsContext, missing: MissingVariable | None
@@ -223,7 +224,8 @@ class Serving:
             if node is not None and step.type in ("tap", "long_press")
             else None,
         )
-        self._history.append(serve.history_line(ctx.screen.name, step))
+        line = serve.history_line(ctx.screen.name, step, node)
+        self._history.append(self._redact(line))
         self._history = self._history[-HISTORY_SIZE:]
         return action
 
