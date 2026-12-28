@@ -264,3 +264,79 @@ def test_screen_instance_with_element_index(monkeypatch):
     )
     (ref,) = out.screen_instance
     assert (ref.template, ref.element_index) == ("{contact}", 3)
+
+
+# ---------------------------------------------------------------------------
+# Chaîne de modèles (repli adaptatif quand un provider tombe)
+# ---------------------------------------------------------------------------
+
+
+def test_model_chain_falls_back_on_provider_failure(monkeypatch):
+    calls = []
+    patch(monkeypatch, [RuntimeError("api down"), VALID_JSON], calls)
+    nav = LiteLLMNavigator("mistral/mistral-5-flash,gemini/gemini-2.5-flash")
+    assert nav.decide(make_req()).screen_name == "Liste"
+    assert [c["model"] for c in calls] == [
+        "mistral/mistral-5-flash",
+        "gemini/gemini-2.5-flash",
+    ]
+
+
+def test_model_chain_sticks_to_working_model(monkeypatch):
+    """Une fois un repli adopté, on ne re-tape pas le provider mort à chaque
+    pas : le navigator reste sur le modèle qui marche."""
+    calls = []
+    patch(monkeypatch, [RuntimeError("down"), VALID_JSON, VALID_JSON], calls)
+    nav = LiteLLMNavigator("a/model,b/model")
+    nav.decide(make_req())
+    nav.decide(make_req())
+    assert [c["model"] for c in calls] == ["a/model", "b/model", "b/model"]
+
+
+def test_model_chain_all_fail_raises(monkeypatch):
+    patch(monkeypatch, [RuntimeError("x"), RuntimeError("y")])
+    nav = LiteLLMNavigator("a/model,b/model")
+    with pytest.raises(NavigatorError):
+        nav.decide(make_req())
+
+
+def test_model_chain_no_fallback_on_bad_json(monkeypatch):
+    """Le modèle a RÉPONDU (JSON invalide) : ce n'est pas une panne de
+    provider, pas de repli — le retry de sortie se fait sur le même modèle."""
+    calls = []
+    patch(monkeypatch, ["not json", "not json"], calls)
+    nav = LiteLLMNavigator("a/model,b/model")
+    with pytest.raises(NavigatorError):
+        nav.decide(make_req())
+    assert [c["model"] for c in calls] == ["a/model", "a/model"]
+
+
+def test_model_chain_resends_temperature_after_fallback(monkeypatch):
+    """Le flag « provider refuse temperature » est propre à un modèle : sur le
+    repli il repart à True (sinon gemini n'aurait jamais sa température)."""
+    err = litellm.BadRequestError(
+        "temperature is controlled by reasoning_effort", "x", "p"
+    )
+    calls = []
+
+    def completion(**kw):
+        calls.append(kw)
+        if kw["model"] == "mistral/a":
+            raise err
+        return fake_resp(VALID_JSON)
+
+    monkeypatch.setattr(litellm, "completion", completion)
+    nav = LiteLLMNavigator("mistral/a,gemini/b", temperature=0.2)
+    assert nav.decide(make_req()).screen_name == "Liste"
+    # Le modèle A garde ses retries gratuits (sans température, puis plain)
+    # avant que la chaîne n'avance ; le repli B repart AVEC la température.
+    assert [c["model"] for c in calls] == ["mistral/a", "mistral/a", "mistral/a", "gemini/b"]
+    assert calls[-1]["temperature"] == 0.2
+
+
+def test_single_model_chain_unchanged(monkeypatch):
+    calls = []
+    patch(monkeypatch, [VALID_JSON], calls)
+    nav = LiteLLMNavigator("mistral/x")
+    nav.decide(make_req())
+    assert calls[0]["model"] == "mistral/x"

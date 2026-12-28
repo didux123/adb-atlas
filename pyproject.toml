@@ -1,6 +1,6 @@
 [project]
 name = "adb-atlas"
-version = "0.1.0"
+version = "0.1.1"
 description = "AI agent library for Android automation over ADB: any LLM finds the path once, then it replays without AI"
 keywords = ["android", "adb", "automation", "uiautomator", "llm", "ai-agent", "mobile-testing"]
 readme = "README.md"
